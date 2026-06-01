@@ -1,0 +1,133 @@
+# 应用配置
+app:
+  name: "消防知识库智能问答系统"
+  version: "0.1.0"
+  debug: false
+  host: "0.0.0.0"
+  port: 8000
+
+# 模型配置
+model:
+  llm:
+    name: "Qwen/Qwen2.5-32B-Instruct"
+    quantization: "awq_int4"  # awq_int4, gptq, bf16
+    max_model_len: 8192
+    gpu_memory_utilization: 0.85
+    max_num_seqs: 8
+    tensor_parallel_size: 1
+    
+  embedding:
+    model_name: "BAAI/bge-m3"
+    model_path: "/root/autodl-tmp/XiaoFang/model_cache/BAAI/bge-m3"  # 本地模型路径
+    device: "cuda"
+    use_fp16: true
+    batch_size: 32
+    
+  reranker:
+    name: "BAAI/bge-reranker-v2-m3"
+    device: "cuda"
+    batch_size: 64
+    enabled: true  # 是否启用重排序
+
+# vLLM 配置
+vllm:
+  enabled: true  # 启用 vLLM
+  model_name: "qwen2.5-14b-int4"
+  model_path: "/root/autodl-tmp/XiaoFang/model_cache/qwen2.5-14b-int4"  # 本地模型路径
+  enable_prefix_caching: true
+  swap_space: 4
+  dtype: "float16"
+  enforce_eager: false
+  gpu_memory_utilization: 0.65
+  max_model_len: 8192
+  tensor_parallel_size: 1
+  max_tokens: 512  # 降低最大生成 token 数，提高响应速度
+
+# 检索配置
+retrieval:
+  top_k: 15
+  score_threshold: 0.7
+  use_hybrid_search: true
+  use_reranker: true
+  
+  # 混合检索权重
+  weights:
+    vector: 0.5
+    bm25: 0.3
+    metadata: 0.2
+
+# 向量数据库配置
+vector_db:
+  type: "chromadb"  # chromadb, qdrant, milvus
+  chromadb:
+    path: "./vector_store/chroma_db"
+    collection_name: "fire_safety_docs"
+    index_type: "HNSW"
+    metric: "cosine"
+    hnsw_params:
+      M: 32
+      ef_construction: 200
+      ef_search: 100
+
+# 缓存配置
+cache:
+  redis:
+    host: "localhost"
+    port: 6379
+    db: 0
+    password: ""
+    maxmemory: "16gb"
+    
+  ttl:
+    exact_match: 604800  # 7天 (秒)
+    semantic_similar: 86400  # 24小时
+    vector_result: 3600  # 1小时
+    
+  similarity_threshold: 0.98  # 语义相似缓存阈值
+
+# 文档处理配置
+document:
+  supported_formats:
+    - ".pdf"
+    - ".doc"
+    - ".docx"
+    
+  text_splitter:
+    chunk_size: 500
+    chunk_overlap: 63
+    separators:
+      - "\n\n"
+      - "\n"
+      - "。"
+      - "！"
+      - "？"
+      - "；"
+      - "，"
+      - " "
+      - ""
+
+# API 配置
+api:
+  rate_limit:
+    enabled: true
+    requests_per_minute: 60
+    burst: 10
+    
+  auth:
+    enabled: false  # Phase 2 后启用
+    api_key_header: "X-API-Key"
+
+# 日志配置
+logging:
+  level: "INFO"
+  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+  file: "logs/app.log"
+  max_bytes: 10485760  # 10MB
+  backup_count: 5
+
+# 性能监控
+monitoring:
+  enabled: true
+  prometheus:
+    enabled: true
+    port: 9090

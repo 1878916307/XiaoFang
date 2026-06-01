@@ -1,0 +1,305 @@
+"""
+文档加载器模块
+支持 PDF、DOC、DOCX 格式文档的文本提取
+"""
+
+import os
+from typing import List, Dict, Optional
+from pathlib import Path
+from loguru import logger
+
+
+class DocumentLoader:
+    """文档加载器，支持多种格式的文档解析"""
+    
+    def __init__(self):
+        self.supported_formats = {
+            '.pdf': self._load_pdf,
+            '.docx': self._load_docx,
+            '.doc': self._load_doc,
+        }
+        
+    def load_document(self, file_path: str) -> Dict:
+        """
+        加载单个文档
+        
+        Args:
+            file_path: 文档路径
+            
+        Returns:
+            Dict: {
+                'file_path': str,
+                'file_name': str,
+                'file_type': str,
+                'content': str,
+                'metadata': Dict
+            }
+        """
+        file_path = Path(file_path)
+        
+        if not file_path.exists():
+            raise FileNotFoundError(f"文件不存在: {file_path}")
+        
+        file_ext = file_path.suffix.lower()
+        
+        if file_ext not in self.supported_formats:
+            raise ValueError(f"不支持的文件格式: {file_ext}，支持的格式: {list(self.supported_formats.keys())}")
+        
+        logger.info(f"正在加载文档: {file_path.name}")
+        
+        try:
+            # 提取文本
+            content = self.supported_formats[file_ext](file_path)
+            
+            # 构建返回结果
+            result = {
+                'file_path': str(file_path),
+                'file_name': file_path.name,
+                'file_type': file_ext,
+                'content': content,
+                'metadata': {
+                    'file_size': file_path.stat().st_size,
+                    'char_count': len(content),
+                }
+            }
+            
+            logger.info(f"文档加载成功: {file_path.name}, 字符数: {len(content)}")
+            return result
+            
+        except Exception as e:
+            logger.error(f"文档加载失败: {file_path.name}, 错误: {str(e)}")
+            raise
+    
+    def load_directory(
+        self, 
+        directory: str, 
+        recursive: bool = False,
+        file_types: Optional[List[str]] = None
+    ) -> List[Dict]:
+        """
+        批量加载目录下的所有文档
+        
+        Args:
+            directory: 目录路径
+            recursive: 是否递归子目录
+            file_types: 指定文件类型列表（如 ['.pdf', '.docx']），None 表示全部支持类型
+            
+        Returns:
+            List[Dict]: 文档列表
+        """
+        directory = Path(directory)
+        
+        if not directory.exists():
+            raise FileNotFoundError(f"目录不存在: {directory}")
+        
+        documents = []
+        
+        # 确定要加载的文件类型
+        target_types = file_types if file_types else list(self.supported_formats.keys())
+        
+        # 获取所有支持的文件
+        if recursive:
+            files = [f for f in directory.rglob('*') if f.suffix.lower() in target_types]
+        else:
+            files = [f for f in directory.iterdir() if f.is_file() and f.suffix.lower() in target_types]
+        
+        logger.info(f"找到 {len(files)} 个文档")
+        
+        # 逐个加载
+        success_count = 0
+        fail_count = 0
+        
+        for file_path in files:
+            try:
+                doc = self.load_document(file_path)
+                documents.append(doc)
+                success_count += 1
+            except Exception as e:
+                logger.warning(f"跳过文件 {file_path.name}: {str(e)}")
+                fail_count += 1
+        
+        logger.info(f"加载完成: 成功 {success_count}, 失败 {fail_count}")
+        
+        return documents
+    
+    def _load_pdf(self, file_path: Path) -> str:
+        """
+        加载 PDF 文件
+        
+        使用 PyMuPDF (fitz) 提取文本
+        """
+        try:
+            import fitz  # PyMuPDF
+        except ImportError:
+            raise ImportError("请安装 PyMuPDF: pip install PyMuPDF")
+        
+        text_parts = []
+        
+        try:
+            doc = fitz.open(file_path)
+            
+            for page_num in range(len(doc)):
+                page = doc[page_num]
+                text = page.get_text()
+                
+                if text.strip():  # 只添加非空文本
+                    text_parts.append(text)
+            
+            doc.close()
+            
+        except Exception as e:
+            logger.error(f"PDF 解析失败: {file_path.name}, 错误: {str(e)}")
+            # 尝试使用 pdfplumber 作为备选
+            return self._load_pdf_fallback(file_path)
+        
+        return '\n'.join(text_parts)
+    
+    def _load_pdf_fallback(self, file_path: Path) -> str:
+        """
+        PDF 解析备选方案（使用 pdfplumber）
+        """
+        try:
+            import pdfplumber
+        except ImportError:
+            raise ImportError("请安装 pdfplumber: pip install pdfplumber")
+        
+        text_parts = []
+        
+        with pdfplumber.open(file_path) as pdf:
+            for page in pdf.pages:
+                text = page.extract_text()
+                if text:
+                    text_parts.append(text)
+        
+        return '\n'.join(text_parts)
+    
+    def _load_docx(self, file_path: Path) -> str:
+        """
+        加载 DOCX 文件
+        
+        使用 python-docx 提取文本
+        """
+        try:
+            from docx import Document
+        except ImportError:
+            raise ImportError("请安装 python-docx: pip install python-docx")
+        
+        try:
+            doc = Document(file_path)
+            
+            # 提取所有段落文本
+            text_parts = []
+            
+            for paragraph in doc.paragraphs:
+                if paragraph.text.strip():
+                    text_parts.append(paragraph.text)
+            
+            # 也可以提取表格中的文本
+            for table in doc.tables:
+                for row in table.rows:
+                    row_text = []
+                    for cell in row.cells:
+                        if cell.text.strip():
+                            row_text.append(cell.text)
+                    if row_text:
+                        text_parts.append(' | '.join(row_text))
+            
+            return '\n'.join(text_parts)
+            
+        except Exception as e:
+            logger.error(f"DOCX 解析失败: {file_path.name}, 错误: {str(e)}")
+            raise
+    
+    def _load_doc(self, file_path: Path) -> str:
+        """
+        加载 DOC 文件（旧版 Word 格式）
+        
+        将 .doc 文件重命名为 .docx 后加载
+        """
+        # 将 .doc 后缀改为 .docx
+        docx_path = file_path.with_suffix('.docx')
+        
+        try:
+            # 重命名文件
+            file_path.rename(docx_path)
+            logger.info(f"已将 {file_path.name} 重命名为 {docx_path.name}")
+            
+            # 使用 _load_docx 方法加载
+            content = self._load_docx(docx_path)
+            
+            # 可选：如果需要保留原文件名，可以改回来
+            # docx_path.rename(file_path)
+            
+            return content
+            
+        except Exception as e:
+            logger.error(f"DOC 文件处理失败: {file_path.name}, 错误: {str(e)}")
+            raise
+
+
+class DocumentMetadataExtractor:
+    """文档元数据提取器"""
+    
+    @staticmethod
+    def extract_metadata(document: Dict) -> Dict:
+        """
+        从文档中提取更多元数据
+        
+        Args:
+            document: DocumentLoader 返回的文档字典
+            
+        Returns:
+            Dict: 增强的元数据
+        """
+        metadata = document.get('metadata', {}).copy()
+        
+        # 添加更多元数据
+        metadata.update({
+            'word_count': len(document['content'].split()),
+            'line_count': len(document['content'].split('\n')),
+            'has_chinese': any('\u4e00' <= char <= '\u9fff' for char in document['content'][:1000]),
+        })
+        
+        # 尝试从文件名提取信息
+        file_name = document['file_name']
+        metadata['original_filename'] = file_name
+        
+        return metadata
+
+
+# 便捷函数
+def load_single_document(file_path: str) -> Dict:
+    """快速加载单个文档"""
+    loader = DocumentLoader()
+    return loader.load_document(file_path)
+
+
+def load_documents_from_directory(directory: str, recursive: bool = False) -> List[Dict]:
+    """快速批量加载文档"""
+    loader = DocumentLoader()
+    return loader.load_directory(directory, recursive)
+
+
+if __name__ == "__main__":
+    # 测试代码
+    import sys
+    
+    if len(sys.argv) > 1:
+        # 命令行测试
+        test_path = sys.argv[1]
+        
+        loader = DocumentLoader()
+        
+        if os.path.isfile(test_path):
+            doc = loader.load_document(test_path)
+            print(f"文件: {doc['file_name']}")
+            print(f"类型: {doc['file_type']}")
+            print(f"字符数: {doc['metadata']['char_count']}")
+            print(f"前500字符:\n{doc['content'][:500]}")
+        elif os.path.isdir(test_path):
+            docs = loader.load_directory(test_path)
+            print(f"共加载 {len(docs)} 个文档")
+            for doc in docs[:3]:  # 只显示前3个
+                print(f"  - {doc['file_name']}: {doc['metadata']['char_count']} 字符")
+    else:
+        print("用法: python document_loader.py <文件或目录路径>")
