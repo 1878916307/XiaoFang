@@ -270,24 +270,40 @@ class DocumentMetadataExtractor:
 
 if __name__ == "__main__":
     # 测试代码
-    import sys
+    test_path = "/root/autodl-tmp/XiaoFang/data/raw/fire_docs_chinese"    
+    loader = DocumentLoader()
     
-    if len(sys.argv) > 1:
-        # 命令行测试
-        test_path = sys.argv[1]
+    if os.path.isfile(test_path):
+        doc = loader.load_document(test_path)
+        print(f"文件: {doc['file_name']}")
+        print(f"类型: {doc['file_type']}")
+        print(f"字符数: {doc['metadata']['char_count']}")
+        print(f"前500字符:\n{doc['content'][:500]}")
+    elif os.path.isdir(test_path):
+        # 先统计文件总数
+        import os
+        file_count = 0
+        for root, dirs, files in os.walk(test_path):
+            for file in files:
+                file_ext = os.path.splitext(file)[1].lower()
+                if file_ext in ['.pdf', '.doc', '.docx', '.txt', '.md']:
+                    file_count += 1
         
-        loader = DocumentLoader()
+        print(f"\n目录: {test_path}")
+        print(f"文件总数: {file_count} 个")
+        print("="*60)
         
-        if os.path.isfile(test_path):
-            doc = loader.load_document(test_path)
-            print(f"文件: {doc['file_name']}")
-            print(f"类型: {doc['file_type']}")
-            print(f"字符数: {doc['metadata']['char_count']}")
-            print(f"前500字符:\n{doc['content'][:500]}")
-        elif os.path.isdir(test_path):
-            docs = loader.load_directory(test_path)
-            print(f"共加载 {len(docs)} 个文档")
-            for doc in docs[:3]:  # 只显示前3个
-                print(f"  - {doc['file_name']}: {doc['metadata']['char_count']} 字符")
-    else:
-        print("用法: python document_loader.py <文件或目录路径>")
+        # 加载文档
+        docs = loader.load_directory(test_path, recursive=True)
+        print(f"成功加载: {len(docs)} 个文档")
+        print(f"失败/跳过: {file_count - len(docs)} 个")
+        print("="*60)
+        
+        # 显示前3个文档详情
+        print("\n前3个文档示例:")
+        for i, doc in enumerate(docs[:3], 1):
+            print(f"{i}. {doc['file_name']}")
+            print(f"   类型: {doc['file_type']}")
+            print(f"   字符数: {doc['metadata']['char_count']}")
+            print()
+   
