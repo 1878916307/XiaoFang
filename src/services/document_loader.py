@@ -58,6 +58,8 @@ class DocumentLoader:
                 'file_type': file_ext,
                 'content': content,
                 'metadata': {
+                    'source_file': file_path.name,  # 用于 API 显示
+                    'original_filename': file_path.name,  # 原始文件名
                     'file_size': file_path.stat().st_size,
                     'char_count': len(content),
                 }
@@ -265,20 +267,6 @@ class DocumentMetadataExtractor:
         metadata['original_filename'] = file_name
         
         return metadata
-
-
-# 便捷函数
-def load_single_document(file_path: str) -> Dict:
-    """快速加载单个文档"""
-    loader = DocumentLoader()
-    return loader.load_document(file_path)
-
-
-def load_documents_from_directory(directory: str, recursive: bool = False) -> List[Dict]:
-    """快速批量加载文档"""
-    loader = DocumentLoader()
-    return loader.load_directory(directory, recursive)
-
 
 if __name__ == "__main__":
     # 测试代码

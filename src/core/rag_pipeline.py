@@ -20,6 +20,7 @@ from src.services.text_splitter import TextSplitter, TextChunk
 from src.services.embedding_service import EmbeddingService
 from src.services.reranker_service import RerankerService
 from src.storage.vector_db import VectorDatabase, RAGRetriever
+from src.config.config_manager import ConfigManager
 
 
 @dataclass
@@ -55,9 +56,15 @@ class RAGPipeline:
         初始化 RAG Pipeline
         
         Args:
-            config: 配置字典
+            config: 配置字典（可选，如果不提供则从 ConfigManager 加载）
         """
-        self.config = config or {}
+        # 如果未提供 config，从 ConfigManager 获取
+        if config is None:
+            self.config_manager = ConfigManager.get_instance()
+            self.config = self.config_manager.get_all()
+        else:
+            self.config_manager = None
+            self.config = config
         
         logger.info("=" * 80)
         logger.info("初始化 RAG Pipeline")
@@ -94,23 +101,30 @@ class RAGPipeline:
         logger.info("✓ Embedding 服务就绪")
         
         # 4. 向量数据库
-        db_config = self.config.get("vector_db", {})
+        db_config = self.config.get("vector_db", {}).get("chromadb", {})
+        hnsw_params = db_config.get("hnsw_params", {})
         self.vector_db = VectorDatabase(
-            persist_directory=db_config.get("persist_directory", "./vector_store/chroma_db"),
+            persist_directory=db_config.get("path", "./vector_store/chroma_db"),
             collection_name=db_config.get("collection_name", "fire_safety_docs"),
-            embedding_dimension=self.embedding_service.dimension
+            embedding_dimension=self.embedding_service.dimension,
+            hnsw_params={
+                "M": hnsw_params.get("M", 32),
+                "ef_construction": hnsw_params.get("ef_construction", 200),
+                "ef_search": hnsw_params.get("ef_search", 100)
+            }
         )
         logger.info("✓ 向量数据库就绪")
         
         # 5. Reranker 服务（可选）
-        reranker_config = self.config.get("reranker", {})
+        reranker_config = self.config.get("model", {}).get("reranker", {})
         if reranker_config.get("enabled", False):
             try:
                 self.reranker_service = RerankerService(
                     model_name=reranker_config.get("model_name", "BAAI/bge-reranker-v2-m3"),
                     model_path=reranker_config.get("model_path"),
                     device=reranker_config.get("device", "cuda"),
-                    batch_size=reranker_config.get("batch_size", 64)
+                    batch_size=reranker_config.get("batch_size", 64),
+                    max_length=reranker_config.get("max_length", 512)
                 )
                 logger.info("✓ Reranker 服务就绪")
             except Exception as e:
@@ -141,10 +155,12 @@ class RAGPipeline:
                     gpu_memory_utilization=vllm_config.get("gpu_memory_utilization", 0.85),
                     max_model_len=vllm_config.get("max_model_len", 8192),
                     tensor_parallel_size=vllm_config.get("tensor_parallel_size", 1),
-                    temperature=0.7,
-                    top_p=0.9,
-                    max_tokens=vllm_config.get("max_tokens", 512),  # 从配置读取
-                    quantization="awq"
+                    temperature=vllm_config.get("temperature", 0.5),
+                    top_p=vllm_config.get("top_p", 0.9),
+                    max_tokens=vllm_config.get("max_tokens", 512),
+                    quantization=vllm_config.get("quantization", "awq"),
+                    enforce_eager=vllm_config.get("enforce_eager", False),
+                    enable_prefix_caching=vllm_config.get("enable_prefix_caching", True)
                 )
                 logger.info("✓ LLM 服务就绪 (vLLM + Qwen2.5-14B-INT4)")
             except Exception as e:
@@ -161,7 +177,8 @@ class RAGPipeline:
     def ingest_documents(
         self,
         source_path: str,
-        file_types: Optional[List[str]] = None
+        file_types: Optional[List[str]] = None,
+        clear_before_ingest: bool = False  # 是否在导入前清空数据库
     ) -> Dict:
         """
         导入文档到知识库
@@ -169,6 +186,7 @@ class RAGPipeline:
         Args:
             source_path: 文档路径（文件或目录）
             file_types: 支持的文件类型列表
+            clear_before_ingest: 是否在导入前清空现有数据
             
         Returns:
             导入统计信息
@@ -176,6 +194,12 @@ class RAGPipeline:
         logger.info(f"\n{'='*80}")
         logger.info(f"开始导入文档: {source_path}")
         logger.info(f"{'='*80}")
+        
+        # 如果需要，先清空数据库
+        if clear_before_ingest:
+            logger.info("\n【步骤 0】清空现有数据库...")
+            self.vector_db.clear_collection()
+            logger.info("✅ 数据库已清空")
         
         start_time = datetime.now()
         
@@ -242,7 +266,10 @@ class RAGPipeline:
         self,
         question: str,
         top_k: Optional[int] = None,
-        use_llm: bool = True  # 默认启用 LLM
+        use_llm: bool = True,  # 默认启用 LLM
+        use_reranker: Optional[bool] = None,  # 可选覆盖配置
+        temperature: Optional[float] = None,  # 采样温度（传递给 LLM）
+        max_tokens: Optional[int] = None  # 最大生成 token 数（传递给 LLM）
     ) -> RAGResponse:
         """
         查询问答
@@ -250,7 +277,8 @@ class RAGPipeline:
         Args:
             question: 用户问题
             top_k: 检索结果数量
-            use_llm: 是否使用 LLM 生成答案（暂未实现）
+            use_llm: 是否使用 LLM 生成答案
+            use_reranker: 是否启用重排序（None 表示使用配置）
             
         Returns:
             RAG 响应
@@ -263,8 +291,10 @@ class RAGPipeline:
         # 1. 检索相关文档（扩大检索范围以便重排序）
         logger.info("\n【步骤 1】检索相关文档...")
         
-        # 如果启用重排序，先检索更多候选文档
-        use_reranker = self.config.get("retrieval", {}).get("use_reranker", False)
+        # 确定是否启用重排序
+        if use_reranker is None:
+            use_reranker = self.config.get("retrieval", {}).get("use_reranker", False)
+        
         retrieval_top_k = top_k or self.config.get("retrieval", {}).get("top_k", 5)
         
         if use_reranker and self.reranker_service:
@@ -284,6 +314,23 @@ class RAGPipeline:
         
         retrieval_end = datetime.now()
         retrieval_time = (retrieval_end - retrieval_start).total_seconds()
+        
+        # 检查是否检索到内容
+        if search_results.count == 0:
+            logger.info("\n未找到相关文档")
+            end_time = datetime.now()
+            response_time = (end_time - start_time).total_seconds()
+            total_docs = self.vector_db.get_document_count()
+            
+            return RAGResponse(
+                answer="抱歉，未在消防知识库中找到相关法规或文档。",
+                sources=[],
+                query=question,
+                response_time=response_time,
+                retrieval_time=retrieval_time,
+                generation_time=0.0,
+                total_docs=total_docs
+            )
         
         # 2. 重排序（如果启用）
         if use_reranker and self.reranker_service and search_results.count > 0:
@@ -311,7 +358,7 @@ class RAGPipeline:
         logger.info("\n【步骤 3】生成答案...")
         generation_start = datetime.now()
         if use_llm and self.llm_service:
-            answer = self._generate_with_llm(question, context)
+            answer = self._generate_with_llm(question, context, temperature=temperature, max_tokens=max_tokens)
         else:
             answer = self._generate_simple_answer(question, search_results)
         generation_end = datetime.now()
@@ -361,19 +408,35 @@ class RAGPipeline:
         """
         context_parts = []
         
-        for i, (doc, meta) in enumerate(zip(search_results.documents, search_results.metadatas)):
-            source = meta.get("source", "未知来源")
-            page = meta.get("page", "")
+        for i, (doc, meta, dist) in enumerate(zip(
+            search_results.documents, 
+            search_results.metadatas,
+            search_results.distances
+        )):
+            # 提取来源信息
+            source_file = (
+                meta.get('source_file') or 
+                meta.get('original_filename') or 
+                meta.get('file_name') or 
+                '未知文档'
+            )
+            page = meta.get('page', '')
             page_info = f" (第{page}页)" if page else ""
             
-            context_parts.append(f"[文档 {i+1}] {source}{page_info}\n{doc}\n")
+            # 计算相似度分数（距离转相似度）
+            similarity = round(1.0 - dist, 3) if dist else 0.0
+            
+            context_parts.append(
+                f"[参考资料 {i+1}] {source_file}{page_info} [相似度: {similarity}]\n"
+                f"{doc}\n"
+            )
         
         context = "\n".join(context_parts)
         return context
     
     def _build_prompt(self, question: str, context: str) -> str:
         """
-        构建 Prompt
+        构建 Prompt（使用 Qwen2.5 标准 chat 模板）
         
         Args:
             question: 用户问题
@@ -382,23 +445,29 @@ class RAGPipeline:
         Returns:
             完整的 Prompt
         """
-        prompt = f"""你是一个专业的消防安全知识助手。请根据以下提供的参考资料，回答用户的问题。
+        # System prompt：定义助手角色和任务
+        system_content = "你是消防安全知识助手，请根据参考资料简洁准确地回答问题。"
+        
+        # User prompt：包含参考资料和问题
+        user_content = f"""【参考资料】
+        {context}
 
-【参考资料】
-{context}
+        【用户问题】
+        {question}
 
-【用户问题】
-{question}
-
-【回答要求】
-1. 严格基于参考资料回答，不要编造信息
-2. 如果参考资料中没有相关信息，请明确说明
-3. 回答要清晰、准确、专业
-4. 引用具体的法规条款或标准编号（如果有）
-5. 使用中文回答
-
-请开始回答：
-"""
+        【回答要求】
+        1. 列出与问题相关的法规
+        2. 控制在200字以内，简洁明了
+        3. 不要重复相同内容
+        """
+        
+        # 使用 Qwen2.5 标准 chat 模板格式
+        prompt = f"""<|im_start|>system
+        {system_content}<|im_end|>
+        <|im_start|>user
+        {user_content}<|im_end|>
+        <|im_start|>assistant
+        """
         return prompt
     
     def _simple_answer_template(self, question: str, context: str) -> str:
@@ -445,13 +514,15 @@ class RAGPipeline:
         
         return answer
     
-    def _generate_with_llm(self, question: str, context: str) -> str:
+    def _generate_with_llm(self, question: str, context: str, temperature: Optional[float] = None, max_tokens: Optional[int] = None) -> str:
         """
         使用 LLM 生成答案
         
         Args:
             question: 用户问题
             context: 上下文
+            temperature: 采样温度（可选，覆盖默认值）
+            max_tokens: 最大生成 token 数（可选，覆盖默认值）
             
         Returns:
             LLM 生成的答案
@@ -464,8 +535,12 @@ class RAGPipeline:
             # 构建 Prompt
             prompt = self._build_prompt(question, context)
             
-            # 调用 LLM 生成
-            answer = self.llm_service.generate(prompt=prompt)
+            # 调用 LLM 生成（支持运行时参数覆盖）
+            answer = self.llm_service.generate(
+                prompt=prompt,
+                temperature=temperature,
+                max_tokens=max_tokens
+            )
             
             logger.debug(f"LLM 生成完成，长度: {len(answer)} 字符")
             

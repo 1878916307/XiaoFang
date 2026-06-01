@@ -26,7 +26,8 @@ class RerankerService:
         model_name: str = "BAAI/bge-reranker-v2-m3",
         model_path: Optional[str] = None,
         device: Optional[str] = None,
-        batch_size: int = 64
+        batch_size: int = 64,
+        max_length: int = 512
     ):
         """
         初始化 Reranker 服务
@@ -36,9 +37,11 @@ class RerankerService:
             model_path: 本地模型路径
             device: 设备（cuda/cpu）
             batch_size: 批处理大小
+            max_length: 最大序列长度
         """
         self.model_name = model_name
         self.batch_size = batch_size
+        self.max_length = max_length
         
         # 自动检测设备
         if device is None:
@@ -51,6 +54,7 @@ class RerankerService:
         logger.info(f"  - 本地路径: {model_path}")
         logger.info(f"  - 设备: {self.device}")
         logger.info(f"  - Batch Size: {batch_size}")
+        logger.info(f"  - Max Length: {max_length}")
         
         # 加载模型
         self._load_model(model_path)
@@ -123,7 +127,7 @@ class RerankerService:
                 batch_pairs,
                 padding=True,
                 truncation=True,
-                max_length=512,
+                max_length=self.max_length,  # 使用配置的 max_length
                 return_tensors='pt'
             ).to(self.device)
             

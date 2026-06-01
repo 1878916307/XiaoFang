@@ -62,11 +62,11 @@ class VectorDatabase:
         self.collection_name = collection_name
         self.embedding_dimension = embedding_dimension
         
-        # HNSW 默认参数
+        # HNSW 默认参数（使用与配置文件一致的命名）
         self.hnsw_params = hnsw_params or {
             "M": 16,                    # 每个节点的连接数
-            "construction_ef": 200,     # 构建时的搜索深度
-            "search_ef": 100            # 搜索时的搜索深度
+            "ef_construction": 200,     # 构建时的搜索深度
+            "ef_search": 100            # 搜索时的搜索深度
         }
         
         logger.info(f"初始化向量数据库")
@@ -122,10 +122,10 @@ class VectorDatabase:
                 name=self.collection_name,
                 metadata={
                     "dimension": self.embedding_dimension,
-                    "hnsw:space": "cosine",           # 余弦相似度
-                    "hnsw:construction_ef": self.hnsw_params["construction_ef"],
-                    "hnsw:M": self.hnsw_params["M"],
-                    "hnsw:search_ef": self.hnsw_params["search_ef"]
+                    "hnsw:space": "cosine",                                    # 余弦相似度
+                    "hnsw:construction_ef": self.hnsw_params.get("ef_construction", 200),
+                    "hnsw:M": self.hnsw_params.get("M", 16),
+                    "hnsw:search_ef": self.hnsw_params.get("ef_search", 100)
                 },
                 embedding_function=None  # 使用预计算的向量
             )

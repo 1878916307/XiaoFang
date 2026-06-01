@@ -8,7 +8,7 @@ import sys
 sys.path.insert(0, '/root/autodl-tmp/XiaoFang')
 
 from src.core.rag_pipeline import RAGPipeline
-import yaml
+from src.config.config_manager import ConfigManager
 import time
 
 def main():
@@ -16,9 +16,9 @@ def main():
     print("🔄 重新分片并重建向量数据库")
     print("=" * 80)
     
-    # 加载配置
-    with open('/root/autodl-tmp/XiaoFang/config/config.yaml', 'r', encoding='utf-8') as f:
-        config = yaml.safe_load(f)
+    # 加载配置（使用 ConfigManager 单例）
+    config_manager = ConfigManager.get_instance()
+    config = config_manager.get_all()
     
     print(f"\n📋 当前配置:")
     print(f"   - chunk_size: {config['document']['text_splitter']['chunk_size']}")
@@ -39,7 +39,8 @@ def main():
     try:
         result = rag.ingest_documents(
             source_path='./data/raw/fire_docs_chinese',
-            file_types=None
+            file_types=None,
+            clear_before_ingest=True  # 导入前清空数据库
         )
         
         elapsed = time.time() - start_time

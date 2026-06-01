@@ -30,7 +30,9 @@ class LLMService:
         temperature: float = 0.7,
         top_p: float = 0.9,
         max_tokens: int = 2048,
-        quantization: Optional[str] = "awq"  # INT4 量化类型
+        quantization: Optional[str] = "awq",  # INT4 量化类型
+        enforce_eager: bool = False,  # 是否禁用 torch.compile
+        enable_prefix_caching: bool = True  # 是否启用前缀缓存
     ):
         """
         初始化 LLM 服务
@@ -44,6 +46,9 @@ class LLMService:
             temperature: 采样温度（越高越随机）
             top_p: Top-p 采样参数
             max_tokens: 最大生成 token 数
+            quantization: 量化类型 (awq_int4, gptq, bf16)
+            enforce_eager: 是否禁用 torch.compile
+            enable_prefix_caching: 是否启用前缀缓存
         """
         self.model_name = model_name
         self.model_path = model_path or model_name
@@ -54,6 +59,8 @@ class LLMService:
         self.top_p = top_p
         self.max_tokens = max_tokens
         self.quantization = quantization  # 量化类型
+        self.enforce_eager = enforce_eager
+        self.enable_prefix_caching = enable_prefix_caching
         
         # vLLM 引擎
         self.engine = None
@@ -78,6 +85,9 @@ class LLMService:
             from vllm import LLM, SamplingParams
             
             logger.info("正在加载 vLLM 引擎...")
+            logger.info(f"  - enforce_eager: {self.enforce_eager}")
+            if not self.enforce_eager:
+                logger.info("  - torch.compile 已启用，正在进行模型编译（可能需要几分钟）...")
             
             # 配置 vLLM - 针对 INT4 量化模型优化
             llm_kwargs = {
@@ -87,8 +97,8 @@ class LLMService:
                 "max_model_len": self.max_model_len,
                 "dtype": "float16",  # vLLM 内部会将 INT4 权重转换为 FP16 进行计算
                 "trust_remote_code": True,
-                "enforce_eager": True,  # 禁用 torch.compile，提高首次推理速度
-                "enable_prefix_caching": True  # 启用前缀缓存，加速重复查询
+                "enforce_eager": self.enforce_eager,  # 从配置读取
+                "enable_prefix_caching": self.enable_prefix_caching  # 从配置读取
             }
             
             # 如果指定了量化类型，添加 quantization 参数
@@ -103,6 +113,8 @@ class LLMService:
             
             self._initialized = True
             logger.info("✓ vLLM 引擎加载成功")
+            if not self.enforce_eager:
+                logger.info("✓ torch.compile 编译完成，后续推理将使用优化后的计算图")
             
         except ImportError as e:
             logger.error(f"vLLM 未安装: {e}")
@@ -125,7 +137,7 @@ class LLMService:
         生成文本
         
         Args:
-            prompt: 输入提示词
+            prompt: 输入提示词（可以是原始文本或已格式化的 chat 模板）
             temperature: 采样温度（覆盖默认值）
             top_p: Top-p 采样（覆盖默认值）
             max_tokens: 最大生成 token 数（覆盖默认值）
@@ -138,6 +150,22 @@ class LLMService:
         
         from vllm import SamplingParams
         
+        # 如果 prompt 包含 Qwen chat 模板标记，直接使用
+        # 否则当作普通文本处理
+        if '<|im_start|>' in prompt:
+            # 已经是格式化好的 chat 模板，直接传入
+            formatted_prompt = prompt
+        else:
+            # 普通文本，需要应用 chat 模板
+            messages = [
+                {"role": "user", "content": prompt}
+            ]
+            formatted_prompt = self.tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True
+            )
+        
         # 配置采样参数
         sampling_params = SamplingParams(
             temperature=temperature or self.temperature,
@@ -147,7 +175,7 @@ class LLMService:
         )
         
         # 执行推理
-        outputs = self.engine.generate([prompt], sampling_params)
+        outputs = self.engine.generate([formatted_prompt], sampling_params)
         
         # 提取结果
         generated_text = outputs[0].outputs[0].text

@@ -40,8 +40,8 @@ class TextSplitter:
     
     def __init__(
         self,
-        chunk_size: int = 600,
-        chunk_overlap: int = 100,
+        chunk_size: int = 500,
+        chunk_overlap: int = 63,
         separators: Optional[List[str]] = None
     ):
         """

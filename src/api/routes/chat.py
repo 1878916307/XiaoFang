@@ -19,10 +19,10 @@ router = APIRouter()
 class QueryRequest(BaseModel):
     """问答请求模型"""
     question: str = Field(..., description="用户问题", min_length=1, max_length=2000)
-    top_k: Optional[int] = Field(5, description="检索文档数量", ge=1, le=20)
-    use_reranker: Optional[bool] = Field(True, description="是否启用重排序")
-    temperature: Optional[float] = Field(0.7, description="采样温度", ge=0.0, le=2.0)
-    max_tokens: Optional[int] = Field(2048, description="最大生成 token 数", ge=1, le=8192)
+    top_k: Optional[int] = Field(None, description="检索文档数量（None 则使用配置文件）", ge=1, le=20)
+    use_reranker: Optional[bool] = Field(None, description="是否启用重排序（None 则使用配置文件）")
+    temperature: Optional[float] = Field(None, description="采样温度（None 则使用配置文件）", ge=0.0, le=2.0)
+    max_tokens: Optional[int] = Field(None, description="最大生成 token 数（None 则使用配置文件）", ge=1, le=8192)
 
 
 class SourceDocument(BaseModel):
@@ -59,10 +59,10 @@ async def chat(query: QueryRequest):
     
     **参数说明**:
     - `question`: 用户的问题（必填）
-    - `top_k`: 检索文档数量，默认 5
-    - `use_reranker`: 是否启用重排序，默认 True
-    - `temperature`: 采样温度，控制答案多样性
-    - `max_tokens`: 最大生成 token 数
+    - `top_k`: 检索文档数量（可选，默认从配置文件读取）
+    - `use_reranker`: 是否启用重排序（可选，默认从配置文件读取）
+    - `temperature`: 采样温度，控制答案多样性（可选，默认从配置文件读取）
+    - `max_tokens`: 最大生成 token 数（可选，默认从配置文件读取）
     
     **返回示例**:
     ```json
@@ -94,11 +94,27 @@ async def chat(query: QueryRequest):
         if rag_pipeline is None:
             raise HTTPException(status_code=503, detail="RAG Pipeline 未初始化")
         
+        # 从配置文件读取默认值
+        config = rag_pipeline.config
+        retrieval_config = config.get("retrieval", {})
+        vllm_config = config.get("vllm", {})
+        
+        # 使用 API 传入的参数，如果为 None 则使用配置文件中的值
+        top_k = query.top_k if query.top_k is not None else retrieval_config.get("top_k", 5)
+        use_reranker = query.use_reranker if query.use_reranker is not None else retrieval_config.get("use_reranker", True)
+        temperature = query.temperature if query.temperature is not None else vllm_config.get("temperature", 0.5)
+        max_tokens = query.max_tokens if query.max_tokens is not None else vllm_config.get("max_tokens", 512)
+        
+        logger.info(f"配置参数: top_k={top_k}, use_reranker={use_reranker}, temperature={temperature}, max_tokens={max_tokens}")
+        
         # 执行查询
         response = rag_pipeline.query(
             question=query.question,
-            top_k=query.top_k,
-            use_llm=True  # 启用 LLM 生成答案
+            top_k=top_k,
+            use_llm=True,  # 启用 LLM 生成答案
+            use_reranker=use_reranker,  # 传递重排序参数
+            temperature=temperature,  # 传递采样温度
+            max_tokens=max_tokens  # 传递最大 token 数
         )
         
         total_time = time.time() - start_time
@@ -124,7 +140,7 @@ async def chat(query: QueryRequest):
                     content=content[:500] if content else '',  # 限制长度
                     source=source_file,
                     page=metadata.get('page') if metadata else None,
-                    score=1.0 - distance if distance else 0.0,  # 转换距离为相似度分数
+                    score=max(0.0, min(1.0, 1.0 - distance)) if distance is not None else 0.0,  # 确保分数在 [0, 1] 范围
                     metadata=metadata or {}
                 ))
         
