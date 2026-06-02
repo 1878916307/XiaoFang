@@ -39,8 +39,8 @@ vllm:
   temperature: 0.7  # 采样温度
   top_p: 0.85  # Top-p 采样，更聚焦
   quantization: "awq_marlin"  # 量化类型：awq_marlin（比 awq 更快）, gptq, awq
-  max_num_batched_tokens: 4096  # 最大batch token数（支持并发请求合并）
-  max_num_seqs: 256  # 最大并发序列数
+  max_num_batched_tokens: 8192  # 最大batch token数（支持并发请求合并，提高显存利用率）
+  max_num_seqs: 32  # 最大并发序列数（RTX 4090 算力限制，避免过度排队）
 
 # 检索配置
 retrieval:
