@@ -128,7 +128,7 @@ class DocumentLoader:
         """
         加载 PDF 文件
         
-        使用 PyMuPDF (fitz) 提取文本
+        使用 PyMuPDF (fitz) 提取文本，智能检测并OCR处理图片
         """
         try:
             import fitz  # PyMuPDF
@@ -136,6 +136,8 @@ class DocumentLoader:
             raise ImportError("请安装 PyMuPDF: pip install PyMuPDF")
         
         text_parts = []
+        image_count = 0
+        ocr_text_count = 0
         
         try:
             doc = fitz.open(file_path)
@@ -146,8 +148,23 @@ class DocumentLoader:
                 
                 if text.strip():  # 只添加非空文本
                     text_parts.append(text)
+                
+                # 检测页面是否有图片
+                image_list = page.get_images(full=True)
+                if image_list:
+                    image_count += len(image_list)
+                    logger.info(f"PDF 第{page_num+1}页检测到 {len(image_list)} 张图片")
+                    
+                    # 尝试OCR提取图片中的文字
+                    ocr_result = self._ocr_pdf_images(page, image_list, page_num)
+                    if ocr_result:
+                        text_parts.append(f"\n[OCR识别内容-第{page_num+1}页]\n{ocr_result}")
+                        ocr_text_count += 1
             
             doc.close()
+            
+            if image_count > 0:
+                logger.info(f"PDF 共检测到 {image_count} 张图片，OCR识别 {ocr_text_count} 页")
             
         except Exception as e:
             logger.error(f"PDF 解析失败: {file_path.name}, 错误: {str(e)}")
@@ -155,6 +172,112 @@ class DocumentLoader:
             return self._load_pdf_fallback(file_path)
         
         return '\n'.join(text_parts)
+    
+    def _ocr_pdf_images(self, page, image_list, page_num):
+        """
+        对PDF页面中的图片进行OCR识别
+        
+        Args:
+            page: PyMuPDF页面对象
+            image_list: 图片列表
+            page_num: 页码
+            
+        Returns:
+            str: OCR识别的文本，失败返回空字符串
+        """
+        try:
+            from PIL import Image
+            import io
+        except ImportError:
+            logger.warning("请安装 Pillow: pip install Pillow")
+            return ""
+        
+        ocr_results = []
+        
+        for img_index, img_info in enumerate(image_list):
+            try:
+                # 提取图片
+                xref = img_info[0]
+                base_image = page.parent.extract_image(xref)
+                image_bytes = base_image["image"]
+                
+                # 转换为PIL Image
+                image = Image.open(io.BytesIO(image_bytes))
+                
+                # 检查图片大小，太小的图片跳过
+                if image.size[0] < 50 or image.size[1] < 50:
+                    continue
+                
+                # 执行OCR
+                ocr_text = self._perform_ocr(image, f"PDF第{page_num+1}页-图片{img_index+1}")
+                if ocr_text and len(ocr_text.strip()) > 10:  # 至少10个字符才认为有效
+                    ocr_results.append(ocr_text)
+                    
+            except Exception as e:
+                logger.debug(f"PDF图片OCR失败 (第{page_num+1}页-图片{img_index+1}): {str(e)}")
+                continue
+        
+        return '\n'.join(ocr_results) if ocr_results else ""
+    
+    def _perform_ocr(self, image, description=""):
+        """
+        执行OCR识别
+        
+        Args:
+            image: PIL Image对象
+            description: 图片描述（用于日志）
+            
+        Returns:
+            str: 识别的文本
+        """
+        try:
+            # 尝试使用 PaddleOCR
+            try:
+                from paddleocr import PaddleOCR
+                
+                # 初始化OCR（首次调用会下载模型）
+                if not hasattr(self, '_ocr_engine'):
+                    logger.info("初始化 PaddleOCR 引擎...")
+                    self._ocr_engine = PaddleOCR(
+                        use_angle_cls=True, 
+                        lang='ch',
+                        use_gpu=False,  # 根据实际需求调整
+                        show_log=False
+                    )
+                    logger.info("PaddleOCR 引擎初始化成功")
+                
+                # 转换为numpy数组
+                import numpy as np
+                image_np = np.array(image)
+                
+                # 执行OCR
+                result = self._ocr_engine.ocr(image_np, cls=True)
+                
+                # 提取文本
+                texts = []
+                for line in result[0]:
+                    if line and len(line) >= 2:
+                        text = line[1][0]  # 提取识别结果
+                        confidence = line[1][1]  # 置信度
+                        if confidence > 0.6:  # 只保留高置信度的结果
+                            texts.append(text)
+                
+                ocr_text = ' '.join(texts)
+                
+                if ocr_text.strip():
+                    logger.info(f"OCR识别成功 ({description}): {len(ocr_text)} 字符")
+                    return ocr_text
+                else:
+                    logger.debug(f"OCR未识别到文本 ({description})")
+                    return ""
+                    
+            except ImportError:
+                logger.warning("PaddleOCR 未安装，跳过图片OCR。安装命令: pip install paddlepaddle paddleocr")
+                return ""
+                
+        except Exception as e:
+            logger.error(f"OCR处理失败 ({description}): {str(e)}")
+            return ""
     
     def _load_pdf_fallback(self, file_path: Path) -> str:
         """
@@ -179,13 +302,14 @@ class DocumentLoader:
         """
         加载 DOCX 文件
         
-        使用 python-docx 提取文本
+        使用 python-docx 提取文本，失败时尝试备选方案
         """
         try:
             from docx import Document
         except ImportError:
             raise ImportError("请安装 python-docx: pip install python-docx")
         
+        # 方案1：标准 python-docx 解析
         try:
             doc = Document(file_path)
             
@@ -206,11 +330,116 @@ class DocumentLoader:
                     if row_text:
                         text_parts.append(' | '.join(row_text))
             
-            return '\n'.join(text_parts)
+            # 检测并OCR处理图片
+            image_count = 0
+            ocr_results = []
             
+            for rel in doc.part.rels.values():
+                if "image" in rel.target_ref:
+                    try:
+                        image_part = rel.target_part
+                        image_bytes = image_part.blob
+                        
+                        # 转换为PIL Image
+                        from PIL import Image
+                        import io
+                        image = Image.open(io.BytesIO(image_bytes))
+                        
+                        # 检查图片大小
+                        if image.size[0] < 50 or image.size[1] < 50:
+                            continue
+                        
+                        image_count += 1
+                        logger.info(f"DOCX 检测到图片 #{image_count}: {image.size}")
+                        
+                        # 执行OCR
+                        ocr_text = self._perform_ocr(image, f"DOCX图片{image_count}")
+                        if ocr_text and len(ocr_text.strip()) > 10:
+                            ocr_results.append(f"\n[OCR识别内容-图片{image_count}]\n{ocr_text}")
+                            
+                    except Exception as e:
+                        logger.debug(f"DOCX图片处理失败: {str(e)}")
+                        continue
+            
+            if image_count > 0:
+                logger.info(f"DOCX 共检测到 {image_count} 张图片，OCR识别 {len(ocr_results)} 张")
+            
+            content = '\n'.join(text_parts + ocr_results)
+            
+            if content.strip():
+                return content
+            else:
+                logger.warning(f"DOCX 未提取到文本，尝试备选方案: {file_path.name}")
+                
         except Exception as e:
-            logger.error(f"DOCX 解析失败: {file_path.name}, 错误: {str(e)}")
+            logger.warning(f"DOCX 标准解析失败，尝试备选方案: {file_path.name}, 错误: {str(e)}")
+        
+        # 方案2：尝试用 zipfile 直接读取（处理部分损坏的文件）
+        try:
+            return self._load_docx_fallback_zip(file_path)
+        except Exception as e:
+            logger.warning(f"DOCX ZIP备选方案失败: {file_path.name}, 错误: {str(e)}")
+        
+        # 方案3：尝试用纯文本方式读取（处理非标准格式）
+        try:
+            return self._load_docx_fallback_text(file_path)
+        except Exception as e:
+            logger.error(f"DOCX 所有解析方案均失败: {file_path.name}")
             raise
+    
+    def _load_docx_fallback_zip(self, file_path: Path) -> str:
+        """
+        DOCX 备选方案1：直接用 zipfile 读取 XML 内容
+        """
+        import zipfile
+        import xml.etree.ElementTree as ET
+        
+        text_parts = []
+        
+        with zipfile.ZipFile(file_path, 'r') as zip_file:
+            # 读取 document.xml
+            if 'word/document.xml' in zip_file.namelist():
+                xml_content = zip_file.read('word/document.xml')
+                root = ET.fromstring(xml_content)
+                
+                # 提取所有文本节点
+                ns = {'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
+                for text_elem in root.iter('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t'):
+                    if text_elem.text and text_elem.text.strip():
+                        text_parts.append(text_elem.text)
+        
+        content = '\n'.join(text_parts)
+        
+        if not content.strip():
+            raise ValueError("ZIP方案未提取到文本")
+        
+        logger.info(f"DOCX ZIP备选方案成功: {file_path.name}, 字符数: {len(content)}")
+        return content
+    
+    def _load_docx_fallback_text(self, file_path: Path) -> str:
+        """
+        DOCX 备选方案2：尝试作为纯文本读取
+        """
+        try:
+            # 尝试以 UTF-8 读取
+            with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+                content = f.read()
+        except Exception:
+            # 尝试以二进制读取并解码
+            with open(file_path, 'rb') as f:
+                raw_data = f.read()
+                content = raw_data.decode('utf-8', errors='ignore')
+        
+        # 清理不可打印字符
+        import re
+        content = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', content)
+        content = content.strip()
+        
+        if not content:
+            raise ValueError("纯文本方案未提取到内容")
+        
+        logger.info(f"DOCX 纯文本备选方案成功: {file_path.name}, 字符数: {len(content)}")
+        return content
     
     def _load_doc(self, file_path: Path) -> str:
         """
