@@ -152,6 +152,39 @@ class RerankerService:
         
         return results
     
+    async def rerank_async(
+        self,
+        query: str,
+        documents: List[str],
+        top_k: Optional[int] = None
+    ) -> List[Tuple[int, float]]:
+        """
+        异步重排序（在线程池中执行，避免阻塞事件循环）
+        
+        Args:
+            query: 查询文本
+            documents: 候选文档列表
+            top_k: 返回前 K 个结果（None 表示返回全部）
+            
+        Returns:
+            [(原始索引, 重排序分数), ...] 按分数降序排列
+        """
+        import asyncio
+        from concurrent.futures import ThreadPoolExecutor
+        
+        # 在线程池中执行同步方法，避免阻塞事件循环
+        loop = asyncio.get_event_loop()
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            result = await loop.run_in_executor(
+                executor,
+                self.rerank,
+                query,
+                documents,
+                top_k
+            )
+        
+        return result
+    
     def rerank_with_metadata(
         self,
         query: str,

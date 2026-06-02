@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 重新分片并重建向量数据库
-使用新的 chunk_size=500, chunk_overlap=63
+使用 config.yaml 中的配置 (当前 chunk_size=256, chunk_overlap=32)
+支持命令行参数和详细日志
 """
 
 import sys
@@ -11,8 +12,12 @@ from src.core.rag_pipeline import RAGPipeline
 from src.config.config_manager import ConfigManager
 import time
 import asyncio
+import argparse
+import json
+from datetime import datetime
+from pathlib import Path
 
-async def main():
+async def main(args):
     print("=" * 80)
     print("🔄 重新分片并重建向量数据库")
     print("=" * 80)
@@ -22,8 +27,11 @@ async def main():
     config = config_manager.get_all()
     
     print(f"\n📋 当前配置:")
+    print(f"   - 数据源: {args.source}")
     print(f"   - chunk_size: {config['document']['text_splitter']['chunk_size']}")
     print(f"   - chunk_overlap: {config['document']['text_splitter']['chunk_overlap']}")
+    print(f"   - 清空数据库: {'是' if args.clear else '否'}")
+    print(f"   - 测试查询: {args.test_query or '默认'}")
     
     # 初始化 RAG Pipeline
     print("\n🚀 初始化 RAG Pipeline...")
@@ -37,11 +45,14 @@ async def main():
     print("\n📚 开始导入文档...")
     start_time = time.time()
     
+    success_files = []
+    failed_files = []
+    
     try:
         result = rag.ingest_documents(
-            source_path='./data/raw/fire_docs_chinese',
+            source_path=args.source,
             file_types=None,
-            clear_before_ingest=True  # 导入前清空数据库
+            clear_before_ingest=args.clear  # 导入前清空数据库
         )
         
         elapsed = time.time() - start_time
@@ -54,6 +65,34 @@ async def main():
         print(f"   - 总耗时: {elapsed:.2f} 秒 ({elapsed/60:.1f} 分钟)")
         print(f"   - 向量数据库文档总数: {rag.vector_db.get_document_count()}")
         
+        # 生成报告
+        report = {
+            "timestamp": datetime.now().isoformat(),
+            "config": {
+                "source_path": args.source,
+                "chunk_size": config['document']['text_splitter']['chunk_size'],
+                "chunk_overlap": config['document']['text_splitter']['chunk_overlap'],
+                "clear_before_ingest": args.clear
+            },
+            "statistics": {
+                "documents_processed": result.get('documents_processed', 0),
+                "chunks_created": result.get('chunks_created', 0),
+                "total_docs_in_db": rag.vector_db.get_document_count(),
+                "elapsed_seconds": round(elapsed, 2),
+                "elapsed_minutes": round(elapsed / 60, 2)
+            }
+        }
+        
+        # 保存报告
+        report_path = Path('logs/rebuild_report.json')
+        report_dir = report_path.parent
+        report_dir.mkdir(exist_ok=True)
+        
+        with open(report_path, 'w', encoding='utf-8') as f:
+            json.dump(report, f, ensure_ascii=False, indent=2)
+        
+        print(f"\n📄 报告已保存: {report_path}")
+        
     except Exception as e:
         print(f"\n❌ 导入失败: {str(e)}")
         import traceback
@@ -61,8 +100,8 @@ async def main():
         return
     
     # 测试问答
-    print("\n\n🧪 测试问答功能...")
-    test_question = "消防栓损坏怎么办？"
+    test_question = args.test_query or "消防栓损坏怎么办？"
+    print(f"\n\n🧪 测试问答功能...")
     print(f"问题: {test_question}")
     
     try:
@@ -80,4 +119,15 @@ async def main():
     print("=" * 80)
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    # 解析命令行参数
+    parser = argparse.ArgumentParser(description='重建向量数据库')
+    parser.add_argument('--source', type=str, default='./data/raw/fire_docs_chinese',
+                        help='文档源路径 (默认: ./data/raw/fire_docs_chinese)')
+    parser.add_argument('--no-clear', action='store_false', dest='clear',
+                        help='不清空数据库，增量导入')
+    parser.add_argument('--test-query', type=str, default=None,
+                        help='测试查询问题 (默认: 消防栓损坏怎么办？)')
+    
+    args = parser.parse_args()
+    
+    asyncio.run(main(args))

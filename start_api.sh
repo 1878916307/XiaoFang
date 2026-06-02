@@ -30,10 +30,21 @@ mkdir -p logs
 
 echo "✅ 环境准备完成"
 echo ""
-echo "🚀 启动 FastAPI 服务..."
+
+# 检查是否指定 worker 数量
+WORKERS=${1:-1}  # 默认1个worker，可通过参数指定
+echo "🚀 启动 FastAPI 服务 ($WORKERS workers)..."
 echo "   访问地址: http://0.0.0.0:8000"
 echo "   API 文档: http://0.0.0.0:8000/docs"
+echo "   Worker 数量: $WORKERS"
 echo ""
 
-# 启动服务
-python main.py
+# 启动服务（支持多worker）
+if [ "$WORKERS" -gt 1 ]; then
+    echo "⚠️  注意: 多worker模式下，每个worker会独立加载模型，显存占用将增加$WORKERS倍"
+    echo "   当前配置: gpu_memory_utilization=0.5, 建议最多2-3个worker"
+    echo ""
+    uvicorn main:app --host 0.0.0.0 --port 8000 --workers $WORKERS
+else
+    python main.py
+fi

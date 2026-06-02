@@ -183,9 +183,11 @@ app.include_router(documents.router, prefix="/api/v1", tags=["文档管理"])
 if __name__ == "__main__":
     import uvicorn
     
+    # 多worker模式需要 if __name__ == "__main__" 保护
     uvicorn.run(
         "main:app",
         host=config['app']['host'],
         port=config['app']['port'],
-        reload=config['app']['debug']
+        reload=config['app']['debug'],
+        workers=1  # 默认单worker，多worker通过命令行指定
     )

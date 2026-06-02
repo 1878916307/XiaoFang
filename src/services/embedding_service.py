@@ -154,6 +154,39 @@ class EmbeddingService:
         
         return embeddings
     
+    async def encode_async(
+        self,
+        texts: Union[str, List[str]],
+        normalize: bool = True,
+        batch_size: Optional[int] = None
+    ) -> np.ndarray:
+        """
+        异步向量化（在线程池中执行，避免阻塞事件循环）
+        
+        Args:
+            texts: 单个文本或文本列表
+            normalize: 是否归一化
+            batch_size: 批处理大小
+            
+        Returns:
+            向量数组 (n_samples, dimension)
+        """
+        import asyncio
+        from concurrent.futures import ThreadPoolExecutor
+        
+        # 在线程池中执行同步方法，避免阻塞事件循环
+        loop = asyncio.get_event_loop()
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            result = await loop.run_in_executor(
+                executor,
+                self.encode,
+                texts,
+                normalize,
+                batch_size
+            )
+        
+        return result
+    
     def encode_batch(
         self,
         texts: List[str],
