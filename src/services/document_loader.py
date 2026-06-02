@@ -237,14 +237,30 @@ class DocumentLoader:
                 
                 # 初始化OCR（首次调用会下载模型）
                 if not hasattr(self, '_ocr_engine'):
-                    logger.info("初始化 PaddleOCR 引擎...")
-                    self._ocr_engine = PaddleOCR(
-                        use_angle_cls=True, 
-                        lang='ch',
-                        use_gpu=False,  # 根据实际需求调整
-                        show_log=False
-                    )
-                    logger.info("PaddleOCR 引擎初始化成功")
+                    logger.info("初始化 PaddleOCR 引擎 (GPU模式)...")
+                    # PaddleOCR 3.x 版本API有变化，尝试多种参数组合
+                    try:
+                        self._ocr_engine = PaddleOCR(
+                            use_angle_cls=True, 
+                            lang='ch',
+                            use_gpu=True,
+                            show_log=False
+                        )
+                    except TypeError as e1:
+                        try:
+                            # 移除 show_log
+                            self._ocr_engine = PaddleOCR(
+                                use_angle_cls=True, 
+                                lang='ch',
+                                use_gpu=True
+                            )
+                        except TypeError as e2:
+                            # 移除 use_gpu (最新版本)
+                            self._ocr_engine = PaddleOCR(
+                                use_angle_cls=True, 
+                                lang='ch'
+                            )
+                    logger.info("PaddleOCR 引擎初始化成功 (GPU)")
                 
                 # 转换为numpy数组
                 import numpy as np
