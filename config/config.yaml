@@ -32,13 +32,15 @@ vllm:
   swap_space: 4
   dtype: "float16"
   enforce_eager: true  # 禁用 torch.compile 优化（避免启动时编译卡顿）
-  gpu_memory_utilization: 0.75  # vLLM 可用显存比例（24GB显卡推荐0.7-0.8）
+  gpu_memory_utilization: 0.7  # vLLM 可用显存比例（降低以支持多组件共存）
   max_model_len: 2048  # 最大上下文长度（实际需求<2000，4096足够且更快）
   tensor_parallel_size: 1
   max_tokens: 512  # 最大生成 token 数（消防问答通常不需要太长，减少生成时间）
   temperature: 0.7  # 采样温度
   top_p: 0.85  # Top-p 采样，更聚焦
   quantization: "awq_marlin"  # 量化类型：awq_marlin（比 awq 更快）, gptq, awq
+  max_num_batched_tokens: 4096  # 最大batch token数（支持并发请求合并）
+  max_num_seqs: 256  # 最大并发序列数
 
 # 检索配置
 retrieval:

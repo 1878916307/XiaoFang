@@ -396,6 +396,148 @@ class RAGPipeline:
         
         return response
     
+    async def query_async(
+        self,
+        question: str,
+        top_k: Optional[int] = None,
+        use_llm: bool = True,
+        use_reranker: Optional[bool] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None
+    ) -> RAGResponse:
+        """
+        异步查询问答（支持真正的并发batching）
+        
+        Args:
+            question: 用户问题
+            top_k: 检索结果数量
+            use_llm: 是否使用 LLM 生成答案
+            use_reranker: 是否启用重排序
+            temperature: 采样温度
+            max_tokens: 最大生成 token 数
+            
+        Returns:
+            RAG 响应
+        """
+        logger.info(f"\n收到异步查询: {question[:50]}...")
+        
+        start_time = datetime.now()
+        retrieval_start = datetime.now()
+        
+        # 1. 检索相关文档（同步，因为向量检索很快）
+        if top_k is None:
+            top_k = self.config.get("retrieval", {}).get("top_k", 3)
+        
+        use_reranker_config = self.config.get("retrieval", {}).get("use_reranker", True)
+        use_reranker_final = use_reranker if use_reranker is not None else use_reranker_config
+        
+        # 如果启用重排序，先检索更多候选
+        initial_k = top_k * 3 if use_reranker_final else top_k
+        
+        logger.info(f"\n【步骤 1】检索相关文档...")
+        if use_reranker_final:
+            logger.info(f"  启用重排序，先检索 {initial_k} 个候选文档")
+        
+        search_results = self.retriever.retrieve(question, top_k=initial_k)
+        
+        if not search_results or search_results.count == 0:
+            logger.warning("未找到相关文档")
+            retrieval_end = datetime.now()
+            retrieval_time = (retrieval_end - retrieval_start).total_seconds()
+            end_time = datetime.now()
+            response_time = (end_time - start_time).total_seconds()
+            return RAGResponse(
+                answer="抱歉，未在知识库中找到相关信息。",
+                sources=[],
+                query=question,
+                response_time=response_time,
+                retrieval_time=retrieval_time,
+                generation_time=0.0,
+                total_docs=self.vector_db.get_document_count()
+            )
+        
+        retrieval_end = datetime.now()
+        retrieval_time = (retrieval_end - retrieval_start).total_seconds()
+        logger.info(f"  检索完成，耗时: {retrieval_time:.2f}s，找到 {search_results.count} 个结果")
+        
+        # 2. 重排序（如果需要）
+        rerank_start = datetime.now()
+        if use_reranker_final and self.reranker_service and search_results.count > 0:
+            logger.info(f"\n【步骤 2】重排序...")
+            reranked = self.reranker_service.rerank_with_metadata(
+                query=question,
+                documents=search_results.documents,
+                metadatas=search_results.metadatas,
+                distances=search_results.distances,
+                top_k=top_k
+            )
+            
+            # 更新搜索结果
+            search_results.documents = reranked["documents"]
+            search_results.metadatas = reranked["metadatas"]
+            search_results.distances = reranked["distances"]
+            logger.info(f"  重排序完成，保留 {reranked['count']} 个结果")
+        else:
+            # 如果不重排序，直接截取 top_k
+            search_results.documents = search_results.documents[:top_k]
+            search_results.metadatas = search_results.metadatas[:top_k]
+            search_results.distances = search_results.distances[:top_k]
+        
+        rerank_end = datetime.now()
+        rerank_time = (rerank_end - rerank_start).total_seconds()
+        
+        # 3. 构建上下文
+        context = self._build_context(search_results)
+        
+        # 4. 生成答案
+        generation_start = datetime.now()
+        if use_llm and self.llm_service:
+            logger.info(f"\n【步骤 3】生成答案...")
+            try:
+                # 使用异步 LLM 生成
+                answer = await self.llm_service.generate_async(
+                    prompt=self._build_prompt(question, context),
+                    temperature=temperature,
+                    max_tokens=max_tokens
+                )
+            except Exception as e:
+                logger.error(f"LLM 生成失败: {e}，使用模板回答")
+                answer = self._generate_simple_answer(question, context)
+        else:
+            answer = self._generate_simple_answer(question, context)
+        
+        generation_end = datetime.now()
+        generation_time = (generation_end - generation_start).total_seconds()
+        
+        # 5. 构建响应
+        end_time = datetime.now()
+        response_time = (end_time - start_time).total_seconds()
+        
+        response = RAGResponse(
+            answer=answer,
+            sources=[
+                {
+                    "document": doc,
+                    "metadata": meta,
+                    "distance": dist
+                }
+                for doc, meta, dist in zip(
+                    search_results.documents,
+                    search_results.metadatas,
+                    search_results.distances
+                )
+            ],
+            query=question,
+            response_time=response_time,
+            retrieval_time=retrieval_time,
+            generation_time=generation_time,
+            total_docs=self.vector_db.get_document_count()
+        )
+        
+        logger.info(f"\n异步查询完成，耗时: {response_time:.2f} 秒 (检索: {retrieval_time:.2f}s, 生成: {generation_time:.2f}s)")
+        
+        return response
+    
     def _build_context(self, search_results) -> str:
         """
         构建上下文文本

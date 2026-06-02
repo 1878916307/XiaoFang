@@ -10,8 +10,9 @@ sys.path.insert(0, '/root/autodl-tmp/XiaoFang')
 from src.core.rag_pipeline import RAGPipeline
 from src.config.config_manager import ConfigManager
 import time
+import asyncio
 
-def main():
+async def main():
     print("=" * 80)
     print("🔄 重新分片并重建向量数据库")
     print("=" * 80)
@@ -65,7 +66,7 @@ def main():
     print(f"问题: {test_question}")
     
     try:
-        response = rag.query(test_question)
+        response = await rag.query_async(test_question)
         print(f"\n回答: {response.answer[:200]}...")
         print(f"\n来源文档数: {len(response.sources) if response.sources else 0}")
         if response.sources:
@@ -79,4 +80,4 @@ def main():
     print("=" * 80)
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

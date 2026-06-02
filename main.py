@@ -51,7 +51,7 @@ async def lifespan(app: FastAPI):
             logger.info("🔥 正在预热 LLM 引擎（触发编译优化）...")
             try:
                 # 发送一个简单问题触发编译
-                warmup_response = rag_pipeline.query(
+                warmup_response = await rag_pipeline.query_async(
                     question="你好",
                     top_k=1,
                     use_llm=True,

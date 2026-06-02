@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-LLM 问答功能测试脚本
+LLM 问答功能测试脚本（异步版本）
 """
 
 import sys
@@ -9,11 +9,12 @@ sys.path.insert(0, '/root/autodl-tmp/XiaoFang')
 from src.core.rag_pipeline import RAGPipeline
 import yaml
 import time
+import asyncio
 
 
-def main():
+async def main():
     print("=" * 80)
-    print("🧪 LLM 问答功能测试")
+    print("🧪 LLM 问答功能测试（异步）")
     print("=" * 80)
 
     # 加载配置
@@ -41,8 +42,8 @@ def main():
         start_time = time.time()
         
         try:
-            # 执行查询（使用 LLM）
-            result = rag.query(question, top_k=3, use_llm=True)
+            # 执行查询（使用异步 LLM）
+            result = await rag.query_async(question, top_k=3, use_llm=True)
             
             elapsed = time.time() - start_time
             
@@ -61,4 +62,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    asyncio.run(main())

@@ -11,6 +11,7 @@ LLM 推理服务 - 基于 vLLM
 from typing import Optional, List, Dict, Any, Generator
 from loguru import logger
 import torch
+import threading
 
 
 class LLMService:
@@ -62,9 +63,14 @@ class LLMService:
         self.enforce_eager = enforce_eager
         self.enable_prefix_caching = enable_prefix_caching
         
-        # vLLM 引擎
+        # vLLM 引擎（同步）
         self.engine = None
+        # vLLM 异步引擎
+        self.async_engine = None
         self.tokenizer = None
+        
+        # 线程锁，保护 vLLM 引擎的并发访问
+        self._lock = threading.Lock()
         
         logger.info("初始化 LLM 服务")
         logger.info(f"  - 模型: {model_name}")
@@ -125,6 +131,60 @@ class LLMService:
             logger.error(f"vLLM 引擎初始化失败: {e}")
             raise
     
+    def _initialize_async(self):
+        """
+        延迟初始化 vLLM 异步引擎
+        """
+        if self.async_engine is not None:
+            return
+        
+        try:
+            from vllm import AsyncLLMEngine, AsyncEngineArgs
+            
+            logger.info("正在加载 vLLM 异步引擎...")
+            
+            # 配置异步引擎参数
+            engine_args = AsyncEngineArgs(
+                model=self.model_path,
+                tensor_parallel_size=self.tensor_parallel_size,
+                gpu_memory_utilization=self.gpu_memory_utilization,
+                max_model_len=self.max_model_len,
+                dtype="float16",
+                trust_remote_code=True,
+                enforce_eager=self.enforce_eager,
+                enable_prefix_caching=self.enable_prefix_caching,
+            )
+            
+            # 如果指定了量化类型，添加 quantization 参数
+            if self.quantization:
+                engine_args.quantization = self.quantization
+            
+            self.async_engine = AsyncLLMEngine.from_engine_args(engine_args)
+            
+            # 获取 tokenizer - 直接从模型路径加载，不依赖同步引擎
+            if self.tokenizer is None:
+                try:
+                    from transformers import AutoTokenizer
+                    logger.info("正在加载 tokenizer...")
+                    self.tokenizer = AutoTokenizer.from_pretrained(
+                        self.model_path,
+                        trust_remote_code=True
+                    )
+                    logger.info("✓ Tokenizer 加载成功")
+                except Exception as e:
+                    logger.warning(f"Tokenizer 加载失败，尝试从 async_engine 获取: {e}")
+                    # 备用方案：从async_engine获取
+                    self.tokenizer = self.async_engine.engine.tokenizer.tokenizer
+                
+            logger.info("✓ vLLM 异步引擎加载成功")
+            
+        except ImportError as e:
+            logger.error(f"vLLM 未安装: {e}")
+            raise
+        except Exception as e:
+            logger.error(f"vLLM 异步引擎初始化失败: {e}")
+            raise
+    
     def generate(
         self,
         prompt: str,
@@ -149,6 +209,7 @@ class LLMService:
         self._initialize()
         
         from vllm import SamplingParams
+        import uuid
         
         # 如果 prompt 包含 Qwen chat 模板标记，直接使用
         # 否则当作普通文本处理
@@ -174,13 +235,77 @@ class LLMService:
             stop=stop_sequences
         )
         
-        # 执行推理
-        outputs = self.engine.generate([formatted_prompt], sampling_params)
+        # 执行推理 - 使用线程锁保护，确保并发安全
+        with self._lock:
+            outputs = self.engine.generate([formatted_prompt], sampling_params)
         
         # 提取结果
         generated_text = outputs[0].outputs[0].text
         
         logger.debug(f"生成完成，长度: {len(generated_text)} 字符")
+        
+        return generated_text
+    
+    async def generate_async(
+        self,
+        prompt: str,
+        temperature: Optional[float] = None,
+        top_p: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        stop_sequences: Optional[List[str]] = None
+    ) -> str:
+        """
+        异步生成文本（支持真正的并发batching）
+        
+        Args:
+            prompt: 输入提示词
+            temperature: 采样温度
+            top_p: Top-p 采样
+            max_tokens: 最大生成 token 数
+            stop_sequences: 停止序列列表
+            
+        Returns:
+            生成的文本
+        """
+        self._initialize_async()
+        
+        from vllm import SamplingParams
+        import uuid
+        
+        # 如果 prompt 包含 Qwen chat 模板标记，直接使用
+        if '<|im_start|>' in prompt:
+            formatted_prompt = prompt
+        else:
+            messages = [
+                {"role": "user", "content": prompt}
+            ]
+            formatted_prompt = self.tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True
+            )
+        
+        # 配置采样参数
+        sampling_params = SamplingParams(
+            temperature=temperature or self.temperature,
+            top_p=top_p or self.top_p,
+            max_tokens=max_tokens or self.max_tokens,
+            stop=stop_sequences
+        )
+        
+        # 执行异步推理 - vLLM会自动batch处理多个并发请求
+        request_id = str(uuid.uuid4())
+        results_generator = self.async_engine.generate(formatted_prompt, sampling_params, request_id=request_id)
+        
+        # 收集输出
+        final_output = None
+        async for output in results_generator:
+            final_output = output
+        
+        # 提取结果
+        generated_text = final_output.outputs[0].text
+        
+        logger.debug(f"异步生成完成，长度: {len(generated_text)} 字符")
         
         return generated_text
     
