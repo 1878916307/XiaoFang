@@ -42,6 +42,9 @@ async def lifespan(app: FastAPI):
         rag_pipeline = RAGPipeline(config=config)
         logger.info("✅ RAG Pipeline 初始化成功")
         
+        # 启动批量编码服务（如果启用）
+        await rag_pipeline.start()
+        
         # 获取 Pipeline 状态
         status = rag_pipeline.get_pipeline_status()
         logger.info(f"📊 Pipeline 状态: {status}")
@@ -71,6 +74,11 @@ async def lifespan(app: FastAPI):
     logger.info("🛑 正在关闭应用...")
     
     try:
+        # 0. 停止批量编码服务
+        if rag_pipeline:
+            await rag_pipeline.stop()
+            logger.info("✅ 批量编码服务已停止")
+        
         import torch
         
         # 1. 关闭 LLM 服务（vLLM 引擎）

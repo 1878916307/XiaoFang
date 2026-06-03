@@ -346,6 +346,51 @@ class RAGRetriever:
         
         return results
     
+    async def retrieve_async(
+        self,
+        query: str,
+        top_k: Optional[int] = None,
+        filter_metadata: Optional[Dict] = None
+    ) -> SearchResult:
+        """
+        异步检索相关文档（支持批量编码）
+        
+        Args:
+            query: 查询文本
+            top_k: 返回结果数量（可选）
+            filter_metadata: 元数据过滤条件
+            
+        Returns:
+            搜索结果
+        """
+        top_k = top_k or self.top_k
+        
+        # 1. 向量化查询（使用批量编码服务或普通编码）
+        if hasattr(self.embedding_service, 'encode') and callable(getattr(self.embedding_service, 'encode')):
+            # 检查是否是 BatchEmbeddingService
+            import asyncio
+            from inspect import iscoroutinefunction
+            
+            if iscoroutinefunction(self.embedding_service.encode):
+                # 使用异步编码（批量编码服务）
+                query_embedding = await self.embedding_service.encode(query)
+            else:
+                # 使用同步编码
+                query_embedding = self.embedding_service.encode(query)
+        else:
+            query_embedding = self.embedding_service.encode(query)
+        
+        # 2. 相似度搜索
+        results = self.vector_db.search(
+            query_embedding=query_embedding.tolist() if hasattr(query_embedding, 'tolist') else query_embedding,
+            top_k=top_k,
+            filter_metadata=filter_metadata
+        )
+        
+        logger.info(f"检索完成: query='{query[:30]}...', results={results.count}")
+        
+        return results
+    
     def add_documents(
         self,
         texts: List[str],

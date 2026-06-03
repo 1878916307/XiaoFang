@@ -84,6 +84,14 @@ cache:
     
   similarity_threshold: 0.98  # 语义相似缓存阈值
 
+# 性能优化配置
+performance:
+  # 批量编码配置（提高并发性能）
+  batch_embedding:
+    enabled: true  # 启用批量编码
+    batch_size: 16  # 批量大小
+    max_wait_ms: 50  # 最大等待时间（毫秒）
+
 # 文档处理配置
 document:
   supported_formats:

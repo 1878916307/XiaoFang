@@ -18,6 +18,7 @@ sys.path.insert(0, '/root/autodl-tmp/XiaoFang')
 from src.services.document_loader import DocumentLoader
 from src.services.text_splitter import TextSplitter, TextChunk
 from src.services.embedding_service import EmbeddingService
+from src.services.batch_embedding_service import BatchEmbeddingService
 from src.services.reranker_service import RerankerService
 from src.storage.vector_db import VectorDatabase, RAGRetriever
 from src.config.config_manager import ConfigManager
@@ -100,6 +101,19 @@ class RAGPipeline:
         )
         logger.info("✓ Embedding 服务就绪")
         
+        # 3.5 批量编码服务（可选）
+        batch_config = self.config.get("performance", {}).get("batch_embedding", {})
+        if batch_config.get("enabled", False):
+            self.batch_embedding_service = BatchEmbeddingService(
+                embedding_service=self.embedding_service,
+                batch_size=batch_config.get("batch_size", 16),
+                max_wait_ms=batch_config.get("max_wait_ms", 50)
+            )
+            logger.info(f"✓ 批量编码服务就绪 (batch_size={batch_config.get('batch_size', 16)}, max_wait={batch_config.get('max_wait_ms', 50)}ms)")
+        else:
+            self.batch_embedding_service = None
+            logger.info("⚠ 批量编码服务未启用")
+        
         # 4. 向量数据库
         db_config = self.config.get("vector_db", {}).get("chromadb", {})
         hnsw_params = db_config.get("hnsw_params", {})
@@ -136,12 +150,16 @@ class RAGPipeline:
         
         # 6. RAG 检索器
         top_k = self.config.get("retrieval", {}).get("top_k", 5)
+        
+        # 如果启用了批量编码，使用批量编码服务
+        embedding_service_for_retriever = self.batch_embedding_service if self.batch_embedding_service else self.embedding_service
+        
         self.retriever = RAGRetriever(
-            embedding_service=self.embedding_service,
+            embedding_service=embedding_service_for_retriever,
             vector_db=self.vector_db,
             top_k=top_k
         )
-        logger.info(f"✓ RAG 检索器就绪 (top_k={top_k})")
+        logger.info(f"✓ RAG 检索器就绪 (top_k={top_k}, 使用{'批量' if self.batch_embedding_service else '普通'}编码)")
         
         # 7. LLM 服务
         vllm_config = self.config.get("vllm", {})
@@ -173,6 +191,18 @@ class RAGPipeline:
         logger.info("=" * 80)
         logger.info("RAG Pipeline 初始化完成")
         logger.info("=" * 80)
+    
+    async def start(self):
+        """启动 RAG Pipeline（启动后台任务）"""
+        if self.batch_embedding_service:
+            await self.batch_embedding_service.start()
+        logger.info("✅ RAG Pipeline 已启动")
+    
+    async def stop(self):
+        """停止 RAG Pipeline（停止后台任务）"""
+        if self.batch_embedding_service:
+            await self.batch_embedding_service.stop()
+        logger.info("🛑 RAG Pipeline 已停止")
     
     def ingest_documents(
         self,
@@ -262,140 +292,6 @@ class RAGPipeline:
         
         return stats
     
-    def query(
-        self,
-        question: str,
-        top_k: Optional[int] = None,
-        use_llm: bool = True,  # 默认启用 LLM
-        use_reranker: Optional[bool] = None,  # 可选覆盖配置
-        temperature: Optional[float] = None,  # 采样温度（传递给 LLM）
-        max_tokens: Optional[int] = None  # 最大生成 token 数（传递给 LLM）
-    ) -> RAGResponse:
-        """
-        查询问答
-        
-        Args:
-            question: 用户问题
-            top_k: 检索结果数量
-            use_llm: 是否使用 LLM 生成答案
-            use_reranker: 是否启用重排序（None 表示使用配置）
-            
-        Returns:
-            RAG 响应
-        """
-        logger.info(f"\n收到查询: {question[:50]}...")
-        
-        start_time = datetime.now()
-        retrieval_start = datetime.now()
-        
-        # 1. 检索相关文档（扩大检索范围以便重排序）
-        logger.info("\n【步骤 1】检索相关文档...")
-        
-        # 确定是否启用重排序
-        if use_reranker is None:
-            use_reranker = self.config.get("retrieval", {}).get("use_reranker", False)
-        
-        retrieval_top_k = top_k or self.config.get("retrieval", {}).get("top_k", 5)
-        
-        if use_reranker and self.reranker_service:
-            # 重排序模式：检索更多候选（通常 3-5 倍）
-            candidate_k = min(retrieval_top_k * 3, 50)
-            logger.info(f"  启用重排序，先检索 {candidate_k} 个候选文档")
-            search_results = self.retriever.retrieve(
-                query=question,
-                top_k=candidate_k
-            )
-        else:
-            # 直接检索 top_k
-            search_results = self.retriever.retrieve(
-                query=question,
-                top_k=retrieval_top_k
-            )
-        
-        retrieval_end = datetime.now()
-        retrieval_time = (retrieval_end - retrieval_start).total_seconds()
-        
-        # 检查是否检索到内容
-        if search_results.count == 0:
-            logger.info("\n未找到相关文档")
-            end_time = datetime.now()
-            response_time = (end_time - start_time).total_seconds()
-            total_docs = self.vector_db.get_document_count()
-            
-            return RAGResponse(
-                answer="抱歉，未在消防知识库中找到相关法规或文档。",
-                sources=[],
-                query=question,
-                response_time=response_time,
-                retrieval_time=retrieval_time,
-                generation_time=0.0,
-                total_docs=total_docs
-            )
-        
-        # 2. 重排序（如果启用）
-        if use_reranker and self.reranker_service and search_results.count > 0:
-            logger.info("\n【步骤 2】重排序...")
-            reranked = self.reranker_service.rerank_with_metadata(
-                query=question,
-                documents=search_results.documents,
-                metadatas=search_results.metadatas,
-                distances=search_results.distances,
-                top_k=retrieval_top_k
-            )
-            
-            # 更新搜索结果
-            search_results.documents = reranked["documents"]
-            search_results.metadatas = reranked["metadatas"]
-            search_results.distances = reranked["distances"]
-            logger.info(f"  重排序完成，保留 {reranked['count']} 个结果")
-        else:
-            logger.info("\n【步骤 2】构建上下文...")
-        
-        # 3. 构建上下文
-        context = self._build_context(search_results)
-        
-        # 4. 生成答案
-        logger.info("\n【步骤 3】生成答案...")
-        generation_start = datetime.now()
-        if use_llm and self.llm_service:
-            answer = self._generate_with_llm(question, context, temperature=temperature, max_tokens=max_tokens)
-        else:
-            answer = self._generate_simple_answer(question, search_results)
-        generation_end = datetime.now()
-        generation_time = (generation_end - generation_start).total_seconds()
-        
-        end_time = datetime.now()
-        response_time = (end_time - start_time).total_seconds()
-        
-        # 获取知识库文档总数
-        total_docs = self.vector_db.get_document_count()
-        
-        # 构建响应
-        response = RAGResponse(
-            answer=answer,
-            sources=[
-                {
-                    "document": doc,
-                    "metadata": meta,
-                    "distance": dist
-                }
-                for doc, meta, dist in zip(
-                    search_results.documents,
-                    search_results.metadatas,
-                    search_results.distances
-                )
-            ],
-            query=question,
-            response_time=response_time,
-            retrieval_time=retrieval_time,
-            generation_time=generation_time,
-            total_docs=total_docs
-        )
-        
-        logger.info(f"\n查询完成，耗时: {response_time:.2f} 秒 (检索: {retrieval_time:.2f}s, 生成: {generation_time:.2f}s)")
-        
-        return response
-    
     async def query_async(
         self,
         question: str,
@@ -438,7 +334,8 @@ class RAGPipeline:
         if use_reranker_final:
             logger.info(f"  启用重排序，先检索 {initial_k} 个候选文档")
         
-        search_results = self.retriever.retrieve(question, top_k=initial_k)
+        # 使用异步检索（支持批量编码）
+        search_results = await self.retriever.retrieve_async(question, top_k=initial_k)
         
         if not search_results or search_results.count == 0:
             logger.warning("未找到相关文档")
