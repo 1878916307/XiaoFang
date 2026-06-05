@@ -57,7 +57,7 @@ retrieval:
 
 # 向量数据库配置
 vector_db:
-  type: "chromadb"  # chromadb, qdrant, milvus（测试阶段使用 chromadb）
+  type: "qdrant"  # chromadb, qdrant, milvus（分布式部署使用 qdrant）
   
   chromadb:
     path: "./vector_store/chroma_db"
@@ -70,26 +70,30 @@ vector_db:
       ef_search: 100
   
   qdrant:
-    url: "http://localhost:6333"  # Qdrant 服务器地址
+    url: "http://172.17.0.4:6333"  # Qdrant 集群入口（Node1）
     collection_name: "fire_safety_docs"
-    shard_count: 3  # 分片数量
-    replication_factor: 3  # 副本数量
+    shard_count: 3  # 分片数量（对应3个节点）
+    replication_factor: 3  # 副本数量（每个分片3份，高可用）
     vector_size: 1024  # 向量维度（BGE-M3）
     distance: "Cosine"  # 距离度量
+    cluster_nodes:  # Qdrant 集群所有节点
+      - "http://172.17.0.4:6333"  # Node1
+      - "http://172.17.0.11:6333"  # Node2
+      - "http://172.17.0.2:6333"   # Node3
 
 # 缓存配置
 cache:
-  enabled: false  # 启用缓存
+  enabled: true  # 启用缓存（分布式部署）
   
   # Redis Cluster 配置
   redis_cluster:
     nodes:
-      - "192.168.1.101:7001"
-      - "192.168.1.102:7002"
-      - "192.168.1.103:7003"
-      - "192.168.1.101:7004"
-      - "192.168.1.102:7005"
-      - "192.168.1.103:7006"
+      - "172.17.0.4:7001"   # Node1 Master
+      - "172.17.0.11:7002"  # Node2 Master
+      - "172.17.0.2:7003"   # Node3 Master
+      - "172.17.0.4:7004"   # Node1 Slave
+      - "172.17.0.11:7005"  # Node2 Slave
+      - "172.17.0.2:7006"   # Node3 Slave
   
   ttl:
     exact_match: 604800  # 7天 (秒)
@@ -130,7 +134,7 @@ document:
 # API 配置
 api:
   rate_limit:
-    enabled: false  # 测试阶段禁用（Redis Cluster 未部署）
+    enabled: true  # 启用限流（分布式部署）
     
     # 全局限流（所有用户共享）
     global:

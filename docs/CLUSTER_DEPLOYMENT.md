@@ -1,325 +1,304 @@
-# Phase 4 分布式集群部署指南（3节点混部）
+# 三机分布式部署指南
 
-## 📋 前置要求
-
-### 硬件环境
-- 3台 RTX 4090 (24GB) 机器
-- 网络互通（内网）
-- 每台机器至少 32GB 内存
-
-### 软件环境
-- Docker >= 20.10
-- Docker Compose >= 2.0
-- NVIDIA Container Toolkit
-- Redis CLI 工具（可选，用于检查）
-
----
-
-## 🏗️ 架构说明
-
-### 3节点混部方案
+## 📋 部署架构
 
 ```
-Node 1 (192.168.1.101):
-├── FastAPI :8001
-├── vLLM (GPU)
-├── Embedding + Reranker
-├── Qdrant :6333
-├── Redis Master :7001 (槽位 0-5461)
-└── Redis Slave :7004 (复制 7003)
+┌─────────────────────────────────────────────┐
+│           Node1 (172.17.0.4)                │
+│  ┌──────────┐ ┌────────┐ ┌──────────────┐  │
+│  │ FastAPI  │ │Qdrant  │ │Redis Master  │  │
+│  │ :8001    │ │ :6333  │ │ :7001        │  │
+│  └──────────┘ └────────┘ └──────────────┘  │
+│                        ┌──────────────┐     │
+│                        │Redis Slave   │     │
+│                        │ :7004        │     │
+│                        └──────────────┘     │
+└─────────────────────────────────────────────┘
 
-Node 2 (192.168.1.102):
-├── FastAPI :8002
-├── vLLM (GPU)
-├── Embedding + Reranker
-├── Qdrant :6333
-├── Redis Master :7002 (槽位 5462-10922)
-└── Redis Slave :7005 (复制 7001)
+┌─────────────────────────────────────────────┐
+│          Node2 (172.17.0.11)                │
+│  ┌──────────┐ ┌────────┐ ┌──────────────┐  │
+│  │ FastAPI  │ │Qdrant  │ │Redis Master  │  │
+│  │ :8002    │ │ :6333  │ │ :7002        │  │
+│  └──────────┘ └────────┘ └──────────────┘  │
+│                        ┌──────────────┐     │
+│                        │Redis Slave   │     │
+│                        │ :7005        │     │
+│                        └──────────────┘     │
+└─────────────────────────────────────────────┘
 
-Node 3 (192.168.1.103):
-├── FastAPI :8003
-├── vLLM (GPU)
-├── Embedding + Reranker
-├── Qdrant :6333
-├── Redis Master :7003 (槽位 10923-16383)
-└── Redis Slave :7006 (复制 7002)
+┌─────────────────────────────────────────────┐
+│           Node3 (172.17.0.2)                │
+│  ┌──────────┐ ┌────────┐ ┌──────────────┐  │
+│  │ FastAPI  │ │Qdrant  │ │Redis Master  │  │
+│  │ :8003    │ │ :6333  │ │ :7003        │  │
+│  └──────────┘ └────────┘ └──────────────┘  │
+│                        ┌──────────────┐     │
+│                        │Redis Slave   │     │
+│                        │ :7006        │     │
+│                        └──────────────┘     │
+└─────────────────────────────────────────────┘
 ```
-
-**优势**：
-- ✅ 成本低（只需3台机器）
-- ✅ 架构完整，支持高可用
-- ✅ Qdrant 自动副本分布
-- ✅ Redis 主从复制，容忍节点故障
-- ⚠️ 资源和数据库混部，可能相互影响
 
 ---
 
 ## 🚀 部署步骤
 
-### Step 1: 准备三台机器
-
-```
-Node 1: 192.168.1.101
-Node 2: 192.168.1.102
-Node 3: 192.168.1.103
-```
-
-**在每台机器上执行**：
-直接 克隆
+### Step 1: 下载组件（三台机器都执行）
 
 ```bash
-# 1. 克隆代码
-cd /root/autodl-tmp
-git clone <your-repo> XiaoFang
-cd XiaoFang
+cd /root/autodl-tmp/XiaoFang
+bash scripts/download_components.sh
+```
 
-# 2. 安装依赖
-pip install -r requirements.txt
+这会下载：
+- Qdrant v1.7.0
+- Redis (最新稳定版)
 
-# 3. 赋予脚本执行权限
-chmod +x deploy_cluster.sh check_cluster_status.sh
+---
+
+### Step 2: 启动所有节点（三台机器同时执行）
+
+**在 Node1 (172.17.0.4) 执行：**
+```bash
+bash scripts/start_node1.sh
+```
+
+**在 Node2 (172.17.0.11) 执行：**
+```bash
+bash scripts/start_node2.sh
+```
+
+**在 Node3 (172.17.0.2) 执行：**
+```bash
+bash scripts/start_node3.sh
 ```
 
 ---
 
-### Step 2: 按顺序启动集群
+### Step 3: 初始化 Redis Cluster（在任意一台机器执行一次）
 
-#### ⚠️ 重要：必须按顺序启动！
-
-**Node 1 (第一个节点)**：
 ```bash
-./deploy_cluster.sh node1
+bash scripts/init_redis_cluster.sh
 ```
 
-**等待 Node 1 完全启动后**（约 2-3 分钟），再启动 Node 2：
+这会：
+- 检查所有 6 个 Redis 节点是否运行
+- 创建 3 主 3 从的 Redis Cluster
+- 自动分配槽位和主从关系
 
+---
+
+### Step 4: 初始化 Qdrant Cluster（自动完成）
+
+Qdrant 会在启动时自动发现其他节点并组成集群，无需手动初始化。
+
+验证 Qdrant 集群状态：
 ```bash
-./deploy_cluster.sh node2
-```
-
-**等待 Node 2 加入集群后**，再启动 Node 3：
-
-```bash
-./deploy_cluster.sh node3
+curl http://172.17.0.4:6333/cluster
 ```
 
 ---
 
-### Step 3: 初始化 Redis Cluster
+### Step 5: 验证部署
 
-**在 Node 1 上执行**：
-
+#### 检查 FastAPI 服务
 ```bash
-# 赋予脚本执行权限
-chmod +x init_redis_cluster.sh
+# Node1
+curl http://172.17.0.4:8001/health
 
-# 初始化 Redis Cluster (3主3从)
-./init_redis_cluster.sh
+# Node2
+curl http://172.17.0.11:8002/health
+
+# Node3
+curl http://172.17.0.2:8003/health
 ```
 
-**预期输出**：
+#### 检查 Redis Cluster
+```bash
+./bin/redis-cli -c -h 172.17.0.4 -p 7001 cluster info
+./bin/redis-cli -c -h 172.17.0.4 -p 7001 cluster nodes
 ```
-✅ Redis Cluster 初始化完成！
 
-cluster_state:ok
-cluster_slots_assigned:16384
-cluster_known_nodes:6
+#### 检查 Qdrant Cluster
+```bash
+curl http://172.17.0.4:6333/cluster | python3 -m json.tool
 ```
 
 ---
 
-### Step 4: 验证集群状态
+## 📊 端口规划
 
-```bash
-./check_cluster_status.sh
-```
+| 组件 | Node1 | Node2 | Node3 | 说明 |
+|------|-------|-------|-------|------|
+| **FastAPI** | 8001 | 8002 | 8003 | 应用服务 |
+| **Qdrant HTTP** | 6333 | 6333 | 6333 | 向量数据库 |
+| **Qdrant gRPC** | 6334 | 6334 | 6334 | 内部通信 |
+| **Qdrant P2P** | 6335 | 6335 | 6335 | 集群通信 |
+| **Redis Master** | 7001 | 7002 | 7003 | 缓存主节点 |
+| **Redis Slave** | 7004 | 7005 | 7006 | 缓存从节点 |
+| **Redis Bus** | 17001 | 17002 | 17003 | 集群总线 |
 
-**预期输出**：
-```
-📊 Qdrant Cluster 状态:
------------------------------------------
-  192.168.1.101: ✅ 在线
-  192.168.1.102: ✅ 在线
-  192.168.1.103: ✅ 在线
+---
 
-📊 Redis Cluster 状态:
------------------------------------------
-  192.168.1.101:7001: ✅ 在线
-  192.168.1.102:7002: ✅ 在线
-  192.168.1.103:7003: ✅ 在线
+## 🔧 配置文件说明
 
-📊 FastAPI 服务状态:
------------------------------------------
-  192.168.1.101:8001: ✅ 在线
-  192.168.1.102:8002: ✅ 在线
-  192.168.1.103:8003: ✅ 在线
+### config/config.yaml 关键配置
+
+```yaml
+# 向量数据库
+vector_db:
+  type: "qdrant"
+  qdrant:
+    url: "http://172.17.0.4:6333"  # 入口节点
+    cluster_nodes:
+      - "http://172.17.0.4:6333"
+      - "http://172.17.0.11:6333"
+      - "http://172.17.0.2:6333"
+
+# 缓存
+cache:
+  enabled: true
+  redis_cluster:
+    nodes:
+      - "172.17.0.4:7001"
+      - "172.17.0.11:7002"
+      - "172.17.0.2:7003"
+      - "172.17.0.4:7004"
+      - "172.17.0.11:7005"
+      - "172.17.0.2:7006"
+
+# API 限流
+api:
+  rate_limit:
+    enabled: true
 ```
 
 ---
 
-### Step 5: 配置 Nginx 负载均衡
-
-**在任意一台机器或独立服务器上**：
-
-```bash
-# 1. 安装 Nginx
-sudo apt update
-sudo apt install nginx
-
-# 2. 复制配置文件
-cp config/nginx_load_balancer.conf /etc/nginx/sites-available/fire-rag
-
-# 3. 启用配置
-sudo ln -s /etc/nginx/sites-available/fire-rag /etc/nginx/sites-enabled/
-sudo rm /etc/nginx/sites-enabled/default
-
-# 4. 测试并重启
-sudo nginx -t
-sudo systemctl restart nginx
-```
-
----
-
-### Step 6: 迁移数据到 Qdrant 不用迁移
-
-**在 Node 1 上执行**：
-
-```bash
-python migrate_to_qdrant.py \
-    --chroma-path ./vector_store/chroma_db \
-    --qdrant-url http://localhost:6333 \
-    --collection-name fire_safety_docs
-```
-
----
-
-## 🔧 常用操作
+## 🛠️ 常用运维命令
 
 ### 查看日志
-
 ```bash
-# 查看所有容器日志
-docker-compose -f docker-compose.cluster.yml --env-file .env.node1 logs -f
+# FastAPI 日志
+tail -f logs/app_node1.log
 
-# 查看特定容器
-docker logs -f qdrant-node
-docker logs -f redis-node
-docker logs -f fire-rag-app
+# Qdrant 日志
+tail -f logs/qdrant.log
+
+# Redis 日志
+tail -f logs/redis_master.log
+tail -f logs/redis_slave.log
 ```
 
-### 停止集群
-
+### 停止服务
 ```bash
-# 在每台机器上执行
-docker-compose -f docker-compose.cluster.yml --env-file .env.nodeX down
+# 停止 FastAPI
+pkill -f "python main.py"
+
+# 停止 Qdrant
+pkill -f "qdrant"
+
+# 停止 Redis
+pkill -f "redis-server"
 ```
 
 ### 重启单个节点
-
 ```bash
-# 停止
-docker-compose -f docker-compose.cluster.yml --env-file .env.node1 down
-
-# 启动
-docker-compose -f docker-compose.cluster.yml --env-file .env.node1 up -d
+# 在对应机器上执行
+bash scripts/start_node1.sh  # 或 node2/node3
 ```
 
 ---
 
-## 🐛 故障排查
+## ⚠️ 注意事项
 
-### Qdrant 节点无法加入集群
+1. **防火墙配置**：确保三台机器之间的端口互通
+   ```bash
+   # 开放必要端口
+   ufw allow 6333:6335/tcp
+   ufw allow 7001:7006/tcp
+   ufw allow 17001:17003/tcp
+   ufw allow 8001:8003/tcp
+   ```
 
-**症状**：Node 2/3 启动后显示离线
+2. **时间同步**：确保三台机器时间一致
+   ```bash
+   ntpdate pool.ntp.org
+   ```
 
-**解决**：
-```bash
-# 1. 检查 Node 1 是否正常运行
-curl http://192.168.1.101:6333/cluster
+3. **资源监控**：每台机器需要约 20GB 显存 + 40GB 内存
+   ```bash
+   watch -n 1 nvidia-smi
+   htop
+   ```
 
-# 2. 检查网络连接
-ping 192.168.1.101
-
-# 3. 查看日志
-docker logs qdrant-node
-
-# 4. 重新启动 Node 2/3
-./deploy_cluster.sh node2
-```
-
-### Redis Cluster 初始化失败
-
-**症状**：Redis 节点无法形成集群
-
-**解决**：
-```bash
-# 1. 清除旧数据
-rm -rf redis_data/*
-
-# 2. 重新启动
-docker-compose -f docker-compose.cluster.yml --env-file .env.node1 restart redis
-
-# 3. 手动初始化集群（如果需要）
-redis-cli --cluster create \
-  192.168.1.101:7001 \
-  192.168.1.102:7002 \
-  192.168.1.103:7003 \
-  --cluster-replicas 0
-```
-
-### FastAPI 服务启动失败
-
-**症状**：应用容器退出
-
-**解决**：
-```bash
-# 查看日志
-docker logs fire-rag-app
-
-# 常见原因：
-# 1. GPU 不可用 → 检查 nvidia-docker
-# 2. 模型加载失败 → 检查 model_cache 挂载
-# 3. Qdrant/Redis 未就绪 → 等待依赖服务启动
-```
-
----
-
-## 📊 性能监控
-
-### 查看资源使用
-
-```bash
-# GPU 使用情况
-nvidia-smi
-
-# 容器资源使用
-docker stats
-
-# Qdrant 存储大小
-du -sh qdrant_storage/
-
-# Redis 内存使用
-redis-cli -h 192.168.1.101 -p 7001 info memory
-```
+4. **数据持久化**：
+   - Qdrant 数据：`./qdrant_storage/`
+   - Redis 数据：禁用持久化（--save ""），依赖副本高可用
+   - ChromaDB 数据：已迁移到 Qdrant
 
 ---
 
 ## 🎯 下一步
 
-1. **并发测试**：运行 `test_concurrent.sh` 验证多节点负载
-2. **故障转移测试**：手动停止一个节点，验证服务不中断
-3. **性能调优**：根据实际负载调整资源配置
-4. **迁移到 A800**：修改配置中的 GPU 显存参数
+1. **重建向量索引**（如果之前有数据）
+   ```bash
+   python rebuild_db.py
+   ```
+
+2. **测试问答功能**
+   ```bash
+   curl -X POST http://172.17.0.4:8001/api/v1/chat \
+     -H "Content-Type: application/json" \
+     -d '{"question": "高层建筑消防要求"}'
+   ```
+
+3. **配置负载均衡**（可选）
+   - 使用 Nginx 反向代理三个 FastAPI 节点
+   - 或使用客户端轮询
 
 ---
 
-## 📝 配置文件说明
+## 🆘 故障排查
 
-| 文件 | 用途 |
-|------|------|
-| `docker-compose.cluster.yml` | Docker Compose 主配置 |
-| `.env.node1/2/3` | 各节点环境变量 |
-| `config/redis.conf.template` | Redis 配置模板 |
-| `config/nginx_load_balancer.conf` | Nginx 负载均衡配置 |
-| `deploy_cluster.sh` | 自动化部署脚本 |
-| `check_cluster_status.sh` | 集群状态检查脚本 |
+### 问题 1: Redis Cluster 初始化失败
+```bash
+# 检查所有节点是否运行
+ps aux | grep redis-server
+
+# 清理旧配置
+rm -f nodes_*.conf
+
+# 重新启动 Redis 节点
+bash scripts/start_node1.sh  # 在所有节点执行
+
+# 重新初始化
+bash scripts/init_redis_cluster.sh
+```
+
+### 问题 2: Qdrant 节点无法加入集群
+```bash
+# 检查 Qdrant 日志
+tail -100 logs/qdrant.log
+
+# 检查网络连通性
+curl http://172.17.0.4:6333/healthz
+curl http://172.17.0.11:6333/healthz
+curl http://172.17.0.2:6333/healthz
+
+# 重启 Qdrant
+pkill -f qdrant
+bash scripts/start_node1.sh
+```
+
+### 问题 3: FastAPI 连接 Redis/Qdrant 超时
+```bash
+# 检查配置文件中的 IP 是否正确
+cat config/config.yaml | grep -A 10 "redis_cluster"
+cat config/config.yaml | grep -A 10 "qdrant"
+
+# 测试网络连接
+telnet 172.17.0.4 7001
+telnet 172.17.0.4 6333
+```
