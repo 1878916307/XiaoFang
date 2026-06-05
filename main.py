@@ -234,5 +234,5 @@ if __name__ == "__main__":
         host=config['app']['host'],
         port=config['app']['port'],
         reload=config['app']['debug'],
-        workers=1  # 默认单worker，多worker通过命令行指定
+        workers=4  # 默认单worker，多worker通过命令行指定
     )

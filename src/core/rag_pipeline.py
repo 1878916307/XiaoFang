@@ -171,15 +171,14 @@ class RAGPipeline:
         # 6. RAG 检索器
         top_k = self.config.get("retrieval", {}).get("top_k", 5)
         
-        # 如果启用了批量编码，使用批量编码服务
-        embedding_service_for_retriever = self.batch_embedding_service if self.batch_embedding_service else self.embedding_service
-        
+        # RAGRetriever 始终使用原始 EmbeddingService（add_documents 需要同步方法）
+        # 批量编码服务仅用于异步检索场景
         self.retriever = RAGRetriever(
-            embedding_service=embedding_service_for_retriever,
+            embedding_service=self.embedding_service,
             vector_db=self.vector_db,
             top_k=top_k
         )
-        logger.info(f"✓ RAG 检索器就绪 (top_k={top_k}, 使用{'批量' if self.batch_embedding_service else '普通'}编码)")
+        logger.info(f"✓ RAG 检索器就绪 (top_k={top_k})")
         
         # 7. LLM 服务
         vllm_config = self.config.get("vllm", {})

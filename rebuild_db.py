@@ -123,6 +123,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='重建向量数据库')
     parser.add_argument('--source', type=str, default='./data/raw/fire_docs_chinese',
                         help='文档源路径 (默认: ./data/raw/fire_docs_chinese)')
+    parser.add_argument('--clear', action='store_true', default=True,
+                        help='清空数据库后重建 (默认: True)')
     parser.add_argument('--no-clear', action='store_false', dest='clear',
                         help='不清空数据库，增量导入')
     parser.add_argument('--test-query', type=str, default=None,

@@ -57,7 +57,7 @@ retrieval:
 
 # 向量数据库配置
 vector_db:
-  type: "qdrant"  # chromadb, qdrant, milvus（分布式部署使用 qdrant）
+  type: "chromadb"  # chromadb, qdrant, milvus（单机部署使用 chromadb）
   
   chromadb:
     path: "./vector_store/chroma_db"
@@ -68,39 +68,10 @@ vector_db:
       M: 32
       ef_construction: 200
       ef_search: 100
-  
-  qdrant:
-    url: "http://172.17.0.4:6333"  # Qdrant 集群入口（Node1）
-    collection_name: "fire_safety_docs"
-    shard_count: 3  # 分片数量（对应3个节点）
-    replication_factor: 3  # 副本数量（每个分片3份，高可用）
-    vector_size: 1024  # 向量维度（BGE-M3）
-    distance: "Cosine"  # 距离度量
-    cluster_nodes:  # Qdrant 集群所有节点
-      - "http://172.17.0.4:6333"  # Node1
-      - "http://172.17.0.11:6333"  # Node2
-      - "http://172.17.0.2:6333"   # Node3
 
 # 缓存配置
 cache:
-  enabled: true  # 启用缓存（分布式部署）
-  
-  # Redis Cluster 配置
-  redis_cluster:
-    nodes:
-      - "172.17.0.4:7001"   # Node1 Master
-      - "172.17.0.11:7002"  # Node2 Master
-      - "172.17.0.2:7003"   # Node3 Master
-      - "172.17.0.4:7004"   # Node1 Slave
-      - "172.17.0.11:7005"  # Node2 Slave
-      - "172.17.0.2:7006"   # Node3 Slave
-  
-  ttl:
-    exact_match: 604800  # 7天 (秒)
-    semantic_similar: 86400  # 24小时
-    vector_result: 3600  # 1小时
-    
-  similarity_threshold: 0.95  # 语义相似缓存阈值
+  enabled: false  # 禁用缓存（单机部署暂不使用）
 
 # 性能优化配置
 performance:
@@ -120,21 +91,11 @@ document:
   text_splitter:
     chunk_size: 256  # 文本分块大小（减小以加快检索和重排序）
     chunk_overlap: 32  # 重叠大小（约12.5%，保持上下文连贯性）
-    separators:
-      - "\n\n"
-      - "\n"
-      - "。"
-      - "！"
-      - "？"
-      - "；"
-      - "，"
-      - " "
-      - ""
 
 # API 配置
 api:
   rate_limit:
-    enabled: true  # 启用限流（分布式部署）
+    enabled: false  # 禁用限流（单机部署）
     
     # 全局限流（所有用户共享）
     global:

@@ -54,6 +54,9 @@ class DocumentLoader:
             # 提取文本
             content = self.supported_formats[file_ext](file_path)
             
+            # 清理空白（所有格式统一处理）
+            content = self._clean_document_content(content)
+            
             # 构建返回结果
             result = {
                 'file_path': str(file_path),
@@ -127,11 +130,45 @@ class DocumentLoader:
         
         return documents
     
+    def _clean_document_content(self, content: str) -> str:
+        """
+        清理文档内容中的多余空白（所有格式统一处理）
+        
+        Args:
+            content: 原始文档内容
+            
+        Returns:
+            清理后的内容
+        """
+        if not content:
+            return content
+        
+        import re
+        
+        # 1. 替换多个连续换行为单个换行（保留段落分隔）
+        content = re.sub(r'\n{3,}', '\n\n', content)
+        
+        # 2. 去除每行首尾空白
+        lines = content.split('\n')
+        cleaned_lines = []
+        for line in lines:
+            line = line.strip()
+            if line:  # 跳过空行
+                cleaned_lines.append(line)
+        
+        content = '\n'.join(cleaned_lines)
+        
+        # 3. 去除开头和结尾的空白
+        content = content.strip()
+        
+        return content
+    
     def _load_pdf(self, file_path: Path) -> str:
         """
         加载 PDF 文件
         
         使用 PyMuPDF (fitz) 提取文本，智能检测并OCR处理图片
+        策略：如果页面有图片，优先整页OCR以保留文字顺序
         """
         try:
             import fitz  # PyMuPDF
@@ -140,41 +177,78 @@ class DocumentLoader:
         
         text_parts = []
         image_count = 0
-        ocr_text_count = 0
+        ocr_page_count = 0
         
         try:
             doc = fitz.open(file_path)
             
             for page_num in range(len(doc)):
                 page = doc[page_num]
-                text = page.get_text()
-                
-                if text.strip():  # 只添加非空文本
-                    text_parts.append(text)
                 
                 # 检测页面是否有图片
                 image_list = page.get_images(full=True)
-                if image_list:
+                
+                if image_list and len(image_list) > 0:
+                    # 策略：页面有图片时，整页OCR以保留文字顺序
                     image_count += len(image_list)
-                    logger.info(f"PDF 第{page_num+1}页检测到 {len(image_list)} 张图片")
+                    logger.debug(f"PDF 第{page_num+1}页检测到 {len(image_list)} 张图片，使用整页OCR")
                     
-                    # 尝试OCR提取图片中的文字
-                    ocr_result = self._ocr_pdf_images(page, image_list, page_num)
-                    if ocr_result:
-                        text_parts.append(f"\n[OCR识别内容-第{page_num+1}页]\n{ocr_result}")
-                        ocr_text_count += 1
+                    # 整页渲染为图片后OCR
+                    ocr_text = self._ocr_entire_page(page, page_num)
+                    if ocr_text and len(ocr_text.strip()) > 20:
+                        text_parts.append(ocr_text)
+                        ocr_page_count += 1
+                    else:
+                        # OCR失败或无内容，回退到普通文本提取
+                        text = page.get_text()
+                        if text.strip():
+                            text_parts.append(text)
+                else:
+                    # 无图片的页面，直接提取文本
+                    text = page.get_text()
+                    if text.strip():
+                        text_parts.append(text)
             
             doc.close()
             
             if image_count > 0:
-                logger.info(f"PDF 共检测到 {image_count} 张图片，OCR识别 {ocr_text_count} 页")
+                logger.info(f"PDF 共检测到 {image_count} 张图片，整页OCR处理 {ocr_page_count} 页")
             
         except Exception as e:
             logger.error(f"PDF 解析失败: {file_path.name}, 错误: {str(e)}")
-            # 尝试使用 pdfplumber 作为备选
             return self._load_pdf_fallback(file_path)
         
         return '\n'.join(text_parts)
+    
+    def _ocr_entire_page(self, page, page_num):
+        """
+        对整个PDF页面进行OCR（保留文字顺序）
+        
+        Args:
+            page: PyMuPDF页面对象
+            page_num: 页码
+            
+        Returns:
+            str: OCR识别的文本
+        """
+        try:
+            from PIL import Image
+            import io
+            
+            # 将页面渲染为图片（300 DPI保证清晰度）
+            mat = fitz.Matrix(300/72, 300/72)  # 缩放因子
+            pix = page.get_pixmap(matrix=mat)
+            
+            # 转换为PIL Image
+            image = Image.open(io.BytesIO(pix.tobytes("png")))
+            
+            # 执行OCR
+            ocr_text = self._perform_ocr(image, f"PDF第{page_num+1}页")
+            return ocr_text if ocr_text else ""
+            
+        except Exception as e:
+            logger.debug(f"整页OCR失败 (第{page_num+1}页): {str(e)}")
+            return ""
     
     def _ocr_pdf_images(self, page, image_list, page_num):
         """
@@ -272,8 +346,12 @@ class DocumentLoader:
                 # 执行OCR
                 result = self._ocr_engine.ocr(image_np, cls=True)
                 
-                # 提取文本
+                # 提取文本（处理 result[0] 为 None 的情况）
                 texts = []
+                if result[0] is None:
+                    logger.debug(f"OCR结果为空 ({description})")
+                    return ""
+                
                 for line in result[0]:
                     if line and len(line) >= 2:
                         text = line[1][0]  # 提取识别结果
@@ -331,15 +409,45 @@ class DocumentLoader:
         # 方案1：标准 python-docx 解析
         try:
             doc = Document(file_path)
-            
-            # 提取所有段落文本
+                        
+            # 按顺序提取所有内容（段落、表格、图片）
             text_parts = []
-            
+            image_count = 0
+                        
+            # 提取段落（包含内嵌图片的位置信息）
             for paragraph in doc.paragraphs:
                 if paragraph.text.strip():
                     text_parts.append(paragraph.text)
-            
-            # 也可以提取表格中的文本
+                            
+                # 检查段落中是否有图片
+                for run in paragraph.runs:
+                    if 'graphicData' in str(run._element.xml):
+                        try:
+                            # 提取段落中的图片
+                            for rel_id in run._element.xpath('.//a:blip/@r:embed'):
+                                if rel_id in doc.part.rels:
+                                    rel = doc.part.rels[rel_id]
+                                    if "image" in rel.target_ref:
+                                        image_part = rel.target_part
+                                        image_bytes = image_part.blob
+                                                    
+                                        from PIL import Image
+                                        import io
+                                        image = Image.open(io.BytesIO(image_bytes))
+                                                    
+                                        if image.size[0] < 50 or image.size[1] < 50:
+                                            continue
+                                                    
+                                        image_count += 1
+                                        logger.debug(f"DOCX 检测到段落图片 #{image_count}")
+                                                    
+                                        ocr_text = self._perform_ocr(image, f"DOCX图片{image_count}")
+                                        if ocr_text and len(ocr_text.strip()) > 10:
+                                            text_parts.append(ocr_text)
+                        except Exception as e:
+                            logger.debug(f"DOCX段落图片提取失败: {str(e)}")
+                        
+            # 提取表格中的文本
             for table in doc.tables:
                 for row in table.rows:
                     row_text = []
@@ -348,42 +456,36 @@ class DocumentLoader:
                             row_text.append(cell.text)
                     if row_text:
                         text_parts.append(' | '.join(row_text))
-            
-            # 检测并OCR处理图片
-            image_count = 0
-            ocr_results = []
-            
+                        
+            # 提取独立图片（不在段落中的）
             for rel in doc.part.rels.values():
                 if "image" in rel.target_ref:
                     try:
                         image_part = rel.target_part
                         image_bytes = image_part.blob
-                        
-                        # 转换为PIL Image
+                                    
                         from PIL import Image
                         import io
                         image = Image.open(io.BytesIO(image_bytes))
-                        
-                        # 检查图片大小
+                                    
                         if image.size[0] < 50 or image.size[1] < 50:
                             continue
-                        
+                                    
                         image_count += 1
-                        logger.info(f"DOCX 检测到图片 #{image_count}: {image.size}")
-                        
-                        # 执行OCR
+                        logger.debug(f"DOCX 检测到独立图片 #{image_count}")
+                                    
                         ocr_text = self._perform_ocr(image, f"DOCX图片{image_count}")
                         if ocr_text and len(ocr_text.strip()) > 10:
-                            ocr_results.append(f"\n[OCR识别内容-图片{image_count}]\n{ocr_text}")
-                            
+                            text_parts.append(ocr_text)
+                                        
                     except Exception as e:
                         logger.debug(f"DOCX图片处理失败: {str(e)}")
                         continue
-            
+                        
             if image_count > 0:
-                logger.info(f"DOCX 共检测到 {image_count} 张图片，OCR识别 {len(ocr_results)} 张")
-            
-            content = '\n'.join(text_parts + ocr_results)
+                logger.info(f"DOCX 共检测到 {image_count} 张图片，OCR识别完成")
+                        
+            content = '\n'.join(text_parts)
             
             if content.strip():
                 return content
@@ -536,7 +638,7 @@ class DocumentLoader:
                             # 执行 OCR
                             ocr_text = self._perform_ocr(image, f"PPTX第{slide_num}页-图片{image_count}")
                             if ocr_text and len(ocr_text.strip()) > 10:
-                                ocr_results.append(f"\n[OCR识别内容-第{slide_num}页-图片{image_count}]\n{ocr_text}")
+                                ocr_results.append(ocr_text)
                                 
                         except Exception as e:
                             logger.debug(f"PPTX图片OCR失败 (第{slide_num}页-图片{image_count}): {str(e)}")
@@ -544,7 +646,7 @@ class DocumentLoader:
                 
                 if slide_texts:
                     slide_count += 1
-                    text_parts.append(f"\n[第{slide_num}页]\n" + '\n'.join(slide_texts))
+                    text_parts.append('\n'.join(slide_texts))
             
             # 添加 OCR 结果
             if ocr_results:

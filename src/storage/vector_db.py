@@ -168,15 +168,39 @@ class VectorDatabase:
         assert len(embeddings) == len(ids), "embeddings 和 ids 数量不一致"
         
         try:
-            # 批量添加
-            self.collection.add(
-                embeddings=embeddings,
-                documents=documents,
-                metadatas=metadatas,
-                ids=ids
-            )
+            # ChromaDB 批量添加限制：单次最多 41666 个文档
+            # 如果超过限制，需要分批添加
+            MAX_BATCH_SIZE = 40000  # 留一些余量
             
-            logger.info(f"成功添加 {n_docs} 个文档到向量数据库")
+            if n_docs <= MAX_BATCH_SIZE:
+                # 小批量，直接添加
+                self.collection.add(
+                    embeddings=embeddings,
+                    documents=documents,
+                    metadatas=metadatas,
+                    ids=ids
+                )
+                logger.info(f"成功添加 {n_docs} 个文档到向量数据库")
+            else:
+                # 大批量，分批添加
+                logger.info(f"文档数量 {n_docs} 超过单次限制，分 {((n_docs - 1) // MAX_BATCH_SIZE) + 1} 批添加")
+                total_added = 0
+                for i in range(0, n_docs, MAX_BATCH_SIZE):
+                    batch_end = min(i + MAX_BATCH_SIZE, n_docs)
+                    batch_size = batch_end - i
+                    
+                    self.collection.add(
+                        embeddings=embeddings[i:batch_end],
+                        documents=documents[i:batch_end],
+                        metadatas=metadatas[i:batch_end],
+                        ids=ids[i:batch_end]
+                    )
+                    
+                    total_added += batch_size
+                    logger.info(f"批次 {i // MAX_BATCH_SIZE + 1}: 添加 {batch_size} 个文档 ({total_added}/{n_docs})")
+                
+                logger.info(f"✅ 所有批次添加完成，共 {total_added} 个文档")
+            
             return True
             
         except Exception as e:
