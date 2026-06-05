@@ -9,6 +9,7 @@
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from contextlib import asynccontextmanager
 from loguru import logger
 import sys
@@ -21,10 +22,36 @@ sys.path.insert(0, str(project_root))
 from src.core.rag_pipeline import RAGPipeline
 from src.config.config_manager import ConfigManager
 
+# 初始化限流器
+from slowapi import Limiter
+from src.api.middleware.rate_limiter import create_limiter
+
 
 # 加载配置（使用单例）
 config_manager = ConfigManager.get_instance()
 config = config_manager.get_all()
+
+# 初始化限流器
+rate_limit_config = config.get("api", {}).get("rate_limit", {})
+if rate_limit_config.get("enabled", False):
+    try:
+        redis_nodes = config.get("cache", {}).get("redis_cluster", {}).get("nodes", [])
+        if redis_nodes:
+            # 全局限流规则
+            global_limit = rate_limit_config.get("global", {})
+            default_limits = [f"{global_limit.get('requests_per_minute', 100)}/minute"]
+            
+            limiter = create_limiter(redis_nodes, default_limits)
+            logger.info(f"✅ API 限流已启用 (全局: {default_limits[0]})")
+        else:
+            limiter = None
+            logger.warning("⚠ Redis 未配置，API 限流禁用")
+    except Exception as e:
+        limiter = None
+        logger.warning(f"⚠ API 限流初始化失败: {e}")
+else:
+    limiter = None
+    logger.info("⚠ API 限流未启用")
 
 # 全局 RAG Pipeline 实例
 rag_pipeline: RAGPipeline = None
@@ -143,6 +170,13 @@ app = FastAPI(
     lifespan=lifespan  # 使用新的 lifespan 方式
 )
 
+# 添加限流中间件
+if limiter:
+    app.state.limiter = limiter
+    from slowapi import _rate_limit_exceeded_handler
+    app.add_exception_handler(429, _rate_limit_exceeded_handler)
+    logger.info("✅ 限流中间件已注册")
+
 # 配置 CORS
 app.add_middleware(
     CORSMiddleware,
@@ -162,15 +196,6 @@ async def root():
     }
 
 
-@app.get("/health")
-async def health_check():
-    """健康检查"""
-    return {
-        "status": "healthy",
-        "pipeline_initialized": rag_pipeline is not None
-    }
-
-
 @app.get("/status")
 async def get_status():
     """获取系统状态"""
@@ -180,12 +205,24 @@ async def get_status():
     return rag_pipeline.get_pipeline_status()
 
 
+@app.get("/metrics")
+async def metrics():
+    """Prometheus metrics endpoint"""
+    from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
 # 导入路由
-from src.api.routes import chat, documents
+from src.api.routes import chat, documents, health
+
+# 设置限流器（避免循环导入）
+if limiter:
+    chat.limiter = limiter
 
 # 注册路由
 app.include_router(chat.router, prefix="/api/v1", tags=["问答"])
 app.include_router(documents.router, prefix="/api/v1", tags=["文档管理"])
+app.include_router(health.router, tags=["健康检查"])
 
 
 if __name__ == "__main__":

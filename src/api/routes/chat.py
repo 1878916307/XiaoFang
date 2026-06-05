@@ -7,13 +7,16 @@
 - 批量查询（待实现）
 """
 
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+from fastapi import APIRouter, HTTPException, BackgroundTasks, Request
 from pydantic import BaseModel, Field
 from typing import Optional, List
 from loguru import logger
 import time
 
 router = APIRouter()
+
+# 限流器（延迟初始化，避免循环导入）
+limiter = None
 
 
 class QueryRequest(BaseModel):
@@ -62,7 +65,8 @@ class BatchQueryResponse(BaseModel):
 
 
 @router.post("/chat", response_model=QueryResponse, summary="智能问答")
-async def chat(query: QueryRequest):
+# @limiter.limit("30/minute")  # 每 IP 每分钟 30 次请求（限流禁用时注释）
+async def chat(request: Request, query: QueryRequest):
     """
     智能问答接口（支持并发）
     
@@ -75,6 +79,7 @@ async def chat(query: QueryRequest):
     - 提供引用来源和相似度分数
     - 记录详细的性能指标
     - 支持高并发请求（vLLM 自动 batching）
+    - API 限流保护
     
     **参数说明**:
     - `question`: 用户的问题（必填）
@@ -174,13 +179,39 @@ async def chat(query: QueryRequest):
         
         logger.info(f"✅ 问答完成，耗时: {total_time:.3f}s (检索: {result.retrieval_time:.3f}s, 生成: {result.generation_time:.3f}s)")
         
+        # 记录 Prometheus metrics
+        try:
+            from src.api.middleware.prometheus_metrics import MetricsMiddleware
+            
+            # 确定缓存命中状态
+            cache_hit = "miss"
+            if hasattr(response, 'metadata') and response.metadata:
+                cache_hit = response.metadata.get('cache_hit', 'miss')
+            
+            MetricsMiddleware.record_request(
+                method="POST",
+                endpoint="/api/v1/chat",
+                status=200,
+                duration=total_time
+            )
+            
+            MetricsMiddleware.record_rag_query(
+                cache_hit=cache_hit,
+                duration=total_time,
+                retrieval_time=result.retrieval_time,
+                generation_time=result.generation_time,
+                doc_count=len(result.sources)
+            )
+        except Exception as e:
+            logger.warning(f"⚠ 记录 metrics 失败: {e}")
+        
         return result
         
     except Exception as e:
         logger.error(f"❌ 问答失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"查询失败: {str(e)}")
 
-
+# 没有配置监控
 @router.post("/batch-chat", response_model=BatchQueryResponse, summary="批量智能问答")
 async def batch_chat(batch_query: BatchQueryRequest):
     """

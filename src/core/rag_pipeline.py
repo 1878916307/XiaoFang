@@ -20,6 +20,7 @@ from src.services.text_splitter import TextSplitter, TextChunk
 from src.services.embedding_service import EmbeddingService
 from src.services.batch_embedding_service import BatchEmbeddingService
 from src.services.reranker_service import RerankerService
+from src.services.cache_manager import RedisCacheManager
 from src.storage.vector_db import VectorDatabase, RAGRetriever
 from src.config.config_manager import ConfigManager
 
@@ -114,20 +115,39 @@ class RAGPipeline:
             self.batch_embedding_service = None
             logger.info("⚠ 批量编码服务未启用")
         
-        # 4. 向量数据库
-        db_config = self.config.get("vector_db", {}).get("chromadb", {})
-        hnsw_params = db_config.get("hnsw_params", {})
-        self.vector_db = VectorDatabase(
-            persist_directory=db_config.get("path", "./vector_store/chroma_db"),
-            collection_name=db_config.get("collection_name", "fire_safety_docs"),
-            embedding_dimension=self.embedding_service.dimension,
-            hnsw_params={
-                "M": hnsw_params.get("M", 32),
-                "ef_construction": hnsw_params.get("ef_construction", 200),
-                "ef_search": hnsw_params.get("ef_search", 100)
-            }
-        )
-        logger.info("✓ 向量数据库就绪")
+        # 4. 向量数据库（支持 ChromaDB 和 Qdrant）
+        db_type = self.config.get("vector_db", {}).get("type", "chromadb")
+        
+        if db_type == "qdrant":
+            # 使用 Qdrant
+            qdrant_config = self.config.get("vector_db", {}).get("qdrant", {})
+            try:
+                from src.storage.qdrant_db import QdrantVectorDB
+                
+                self.vector_db = QdrantVectorDB(
+                    url=qdrant_config.get("url", "http://localhost:6333"),
+                    collection_name=qdrant_config.get("collection_name", "fire_safety_docs"),
+                    vector_size=qdrant_config.get("vector_size", 1024)
+                )
+                logger.info(f"✓ Qdrant 向量数据库就绪 (url={qdrant_config.get('url')})")
+            except Exception as e:
+                logger.error(f"❌ Qdrant 初始化失败: {e}")
+                raise
+        else:
+            # 使用 ChromaDB（默认）
+            db_config = self.config.get("vector_db", {}).get("chromadb", {})
+            hnsw_params = db_config.get("hnsw_params", {})
+            self.vector_db = VectorDatabase(
+                persist_directory=db_config.get("path", "./vector_store/chroma_db"),
+                collection_name=db_config.get("collection_name", "fire_safety_docs"),
+                embedding_dimension=self.embedding_service.dimension,
+                hnsw_params={
+                    "M": hnsw_params.get("M", 32),
+                    "ef_construction": hnsw_params.get("ef_construction", 200),
+                    "ef_search": hnsw_params.get("ef_search", 100)
+                }
+            )
+            logger.info("✓ ChromaDB 向量数据库就绪")
         
         # 5. Reranker 服务（可选）
         reranker_config = self.config.get("model", {}).get("reranker", {})
@@ -187,6 +207,29 @@ class RAGPipeline:
         else:
             self.llm_service = None
             logger.info("⚠ LLM 服务未启用（配置中 enabled=False）")
+        
+        # 8. Redis 缓存管理器（可选）
+        cache_config = self.config.get("cache", {})
+        if cache_config.get("enabled", False):
+            try:
+                redis_nodes = cache_config.get("redis_cluster", {}).get("nodes", [])
+                if redis_nodes:
+                    self.cache_manager = RedisCacheManager(
+                        redis_nodes=redis_nodes,
+                        exact_match_ttl=cache_config.get("ttl", {}).get("exact_match", 604800),
+                        semantic_ttl=cache_config.get("ttl", {}).get("semantic_similar", 86400),
+                        similarity_threshold=cache_config.get("similarity_threshold", 0.95)
+                    )
+                    logger.info(f"✅ Redis 缓存管理器就绪 (nodes={len(redis_nodes)})")
+                else:
+                    self.cache_manager = None
+                    logger.warning("⚠ Redis 节点未配置，缓存功能禁用")
+            except Exception as e:
+                self.cache_manager = None
+                logger.warning(f"⚠ Redis 缓存管理器初始化失败: {e}")
+        else:
+            self.cache_manager = None
+            logger.info("⚠ 缓存功能未启用")
         
         logger.info("=" * 80)
         logger.info("RAG Pipeline 初始化完成")
@@ -318,6 +361,36 @@ class RAGPipeline:
         logger.info(f"\n收到异步查询: {question[:50]}...")
         
         start_time = datetime.now()
+        
+        # 0. 检查缓存
+        if self.cache_manager:
+            # 先检查精确匹配
+            cached_answer = self.cache_manager.get_exact_match(question)
+            if cached_answer:
+                response_time = (datetime.now() - start_time).total_seconds()
+                logger.info(f"✅ 精确匹配缓存命中，耗时: {response_time:.3f}s")
+                return RAGResponse(
+                    answer=cached_answer,
+                    sources=[],
+                    query=question,
+                    response_time=response_time,
+                    metadata={"cache_hit": "exact"}
+                )
+            
+            # 再检查语义相似
+            query_vector = self.embedding_service.encode(question)
+            semantic_result = self.cache_manager.search_semantic(query_vector, top_k=1)
+            if semantic_result:
+                response_time = (datetime.now() - start_time).total_seconds()
+                logger.info(f"✅ 语义缓存命中 (相似度: {semantic_result['similarity']:.3f})，耗时: {response_time:.3f}s")
+                return RAGResponse(
+                    answer=semantic_result["answer"],
+                    sources=[{"question": semantic_result["question"], "similarity": semantic_result["similarity"]}],
+                    query=question,
+                    response_time=response_time,
+                    metadata={"cache_hit": "semantic"}
+                )
+        
         retrieval_start = datetime.now()
         
         # 1. 检索相关文档（同步，因为向量检索很快）
@@ -405,6 +478,20 @@ class RAGPipeline:
         
         generation_end = datetime.now()
         generation_time = (generation_end - generation_start).total_seconds()
+        
+        # 5. 写入缓存
+        if self.cache_manager and use_llm:
+            try:
+                # 精确匹配缓存
+                self.cache_manager.set_exact_match(question, answer)
+                
+                # 语义缓存（需要向量）
+                query_vector = self.embedding_service.encode(question)
+                self.cache_manager.add_semantic_cache(question, answer, query_vector)
+                
+                logger.info("✅ 答案已写入缓存")
+            except Exception as e:
+                logger.warning(f"⚠ 写入缓存失败: {e}")
         
         # 5. 构建响应
         end_time = datetime.now()

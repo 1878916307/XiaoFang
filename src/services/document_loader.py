@@ -1,6 +1,6 @@
 """
 文档加载器模块
-支持 PDF、DOC、DOCX 格式文档的文本提取
+支持 PDF、DOC、DOCX、PPT、PPTX、CHM 格式文档的文本提取
 """
 
 import os
@@ -17,6 +17,9 @@ class DocumentLoader:
             '.pdf': self._load_pdf,
             '.docx': self._load_docx,
             '.doc': self._load_doc,
+            '.pptx': self._load_pptx,
+            '.ppt': self._load_ppt,
+            '.chm': self._load_chm,
         }
         
     def load_document(self, file_path: str) -> Dict:
@@ -481,6 +484,195 @@ class DocumentLoader:
             
         except Exception as e:
             logger.error(f"DOC 文件处理失败: {file_path.name}, 错误: {str(e)}")
+            raise
+    
+    def _load_pptx(self, file_path: Path) -> str:
+        """
+        加载 PPTX 文件（新版 PowerPoint）
+        
+        使用 python-pptx 提取幻灯片文本，支持图片 OCR
+        """
+        try:
+            from pptx import Presentation
+        except ImportError:
+            raise ImportError("请安装 python-pptx: pip install python-pptx")
+        
+        try:
+            prs = Presentation(file_path)
+            text_parts = []
+            slide_count = 0
+            image_count = 0
+            ocr_results = []
+            
+            for slide_num, slide in enumerate(prs.slides, 1):
+                slide_texts = []
+                
+                # 提取形状中的文本
+                for shape in slide.shapes:
+                    if hasattr(shape, "text"):
+                        text = shape.text.strip()
+                        if text:
+                            slide_texts.append(text)
+                    
+                    # 检测图片并 OCR
+                    if shape.shape_type == 13:  # MSO_SHAPE_TYPE.PICTURE = 13
+                        try:
+                            image_count += 1
+                            logger.info(f"PPTX 第{slide_num}页检测到图片 #{image_count}")
+                            
+                            # 提取图片数据
+                            image_part = shape.image
+                            image_bytes = image_part.blob
+                            
+                            # 转换为 PIL Image
+                            from PIL import Image
+                            import io
+                            image = Image.open(io.BytesIO(image_bytes))
+                            
+                            # 检查图片大小
+                            if image.size[0] < 50 or image.size[1] < 50:
+                                continue
+                            
+                            # 执行 OCR
+                            ocr_text = self._perform_ocr(image, f"PPTX第{slide_num}页-图片{image_count}")
+                            if ocr_text and len(ocr_text.strip()) > 10:
+                                ocr_results.append(f"\n[OCR识别内容-第{slide_num}页-图片{image_count}]\n{ocr_text}")
+                                
+                        except Exception as e:
+                            logger.debug(f"PPTX图片OCR失败 (第{slide_num}页-图片{image_count}): {str(e)}")
+                            continue
+                
+                if slide_texts:
+                    slide_count += 1
+                    text_parts.append(f"\n[第{slide_num}页]\n" + '\n'.join(slide_texts))
+            
+            # 添加 OCR 结果
+            if ocr_results:
+                text_parts.extend(ocr_results)
+                logger.info(f"PPTX 共检测到 {image_count} 张图片，OCR识别 {len(ocr_results)} 张")
+            
+            content = '\n'.join(text_parts)
+            
+            if content.strip():
+                logger.info(f"PPTX 加载成功: {file_path.name}, {slide_count} 页, {len(content)} 字符")
+                return content
+            else:
+                raise ValueError("未提取到文本内容")
+                
+        except Exception as e:
+            logger.error(f"PPTX 解析失败: {file_path.name}, 错误: {str(e)}")
+            raise
+    
+    def _load_ppt(self, file_path: Path) -> str:
+        """
+        加载 PPT 文件（旧版 PowerPoint）
+        
+        尝试将 .ppt 转换为 .pptx 后加载
+        注意：仅支持标准 OLE2 格式的 PPT，不支持损坏或非标准格式
+        """
+        # 将 .ppt 后缀改为 .pptx
+        pptx_path = file_path.with_suffix('.pptx')
+        
+        try:
+            # 重命名文件
+            file_path.rename(pptx_path)
+            logger.info(f"已将 {file_path.name} 重命名为 {pptx_path.name}")
+            
+            # 使用 _load_pptx 方法加载
+            content = self._load_pptx(pptx_path)
+            
+            return content
+            
+        except KeyError as e:
+            # 非标准 PPTX 格式（旧版二进制 PPT）
+            logger.warning(f"⚠ PPT 文件格式不支持（旧版二进制格式）: {file_path.name}")
+            logger.warning(f"   建议：使用 LibreOffice 手动转换为 PPTX 格式")
+            logger.warning(f"   命令: libreoffice --headless --convert-to pptx {file_path.name}")
+            raise ValueError(f"不支持的 PPT 格式（旧版二进制）: {file_path.name}。请使用 LibreOffice 转换为 PPTX 格式")
+            
+        except Exception as e:
+            logger.error(f"PPT 文件处理失败: {file_path.name}, 错误: {str(e)}")
+            raise
+    
+    def _load_chm(self, file_path: Path) -> str:
+        """
+        加载 CHM 文件（Compiled HTML Help）
+        
+        使用 7z 解压后解析 HTML 文件
+        注意：需要安装 p7zip-full: apt-get install -y p7zip-full
+        """
+        import subprocess
+        import tempfile
+        import shutil
+        from bs4 import BeautifulSoup
+        
+        try:
+            # 创建临时目录
+            temp_dir = tempfile.mkdtemp(prefix="chm_extract_")
+            logger.info(f"提取 CHM 到临时目录: {temp_dir}")
+            
+            # 使用 7z 解压 CHM 文件
+            result = subprocess.run(
+                ['7z', 'x', str(file_path), f'-o{temp_dir}', '-y'],
+                capture_output=True,
+                text=True,
+                timeout=60
+            )
+            
+            if result.returncode != 0:
+                raise RuntimeError(f"7z 解压失败: {result.stderr}")
+            
+            text_parts = []
+            html_count = 0
+            
+            # 遍历解压后的 HTML 文件
+            for root, dirs, files in os.walk(temp_dir):
+                for filename in sorted(files):
+                    if not filename.lower().endswith(('.html', '.htm')):
+                        continue
+                    
+                    file_path_full = os.path.join(root, filename)
+                    
+                    try:
+                        with open(file_path_full, 'r', encoding='utf-8', errors='ignore') as f:
+                            html_content = f.read()
+                        
+                        html_count += 1
+                        
+                        # 解析 HTML 提取文本
+                        soup = BeautifulSoup(html_content, 'lxml')
+                        
+                        # 移除脚本和样式
+                        for script in soup(["script", "style"]):
+                            script.decompose()
+                        
+                        # 提取文本
+                        text = soup.get_text(separator='\n', strip=True)
+                        
+                        if text and len(text.strip()) > 20:  # 至少20个字符
+                            title = filename.replace('.html', '').replace('.htm', '')
+                            text_parts.append(f"\n[{title}]\n{text}")
+                            
+                    except Exception as e:
+                        logger.debug(f"CHM HTML文件解析失败 ({filename}): {str(e)}")
+                        continue
+            
+            # 清理临时目录
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            
+            content = '\n'.join(text_parts)
+            
+            if content.strip():
+                logger.info(f"CHM 加载成功: {file_path.name}, {html_count} 个HTML页面, {len(content)} 字符")
+                return content
+            else:
+                raise ValueError("未提取到文本内容")
+                
+        except FileNotFoundError:
+            logger.error("❌ 7z 未安装，请执行: apt-get install -y p7zip-full")
+            raise ImportError("请安装 7z: apt-get install -y p7zip-full")
+        except Exception as e:
+            logger.error(f"CHM 解析失败: {file_path.name}, 错误: {str(e)}")
             raise
 
 

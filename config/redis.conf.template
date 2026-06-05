@@ -1,0 +1,31 @@
+# Redis Cluster 配置模板
+# 每台机器需要修改 --port 和 --cluster-announce-* 参数
+
+# 基础配置
+bind 0.0.0.0
+protected-mode no
+timeout 0
+tcp-keepalive 300
+
+# 集群配置（由 docker-compose 动态注入）
+# cluster-enabled yes
+# cluster-config-file nodes.conf
+# cluster-announce-ip ${NODE_IP}
+# cluster-announce-port 7001
+# cluster-announce-bus-port 17001
+
+# 持久化配置
+appendonly yes
+appendfsync everysec
+save ""
+
+# 内存管理
+maxmemory 2gb
+maxmemory-policy allkeys-lru
+
+# 日志
+loglevel notice
+logfile ""
+
+# RediSearch 配置（向量检索）
+search-max-results 1000
