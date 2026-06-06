@@ -209,6 +209,20 @@ class RerankerService:
         # 执行重排序
         ranked_results = self.rerank(query, documents, top_k)
         
+        # DEBUG: 打印重排序后的文档（全量）
+        logger.debug(f"\n{'='*80}")
+        logger.debug(f"重排序结果 (query='{query[:50]}...')")
+        logger.debug(f"{'='*80}")
+        for rank_idx, (original_idx, rerank_score) in enumerate(ranked_results):
+            doc_content = documents[original_idx]
+            logger.debug(f"  [{rank_idx+1}] Score: {rerank_score:.4f} | Original Index: {original_idx}")
+            logger.debug(f"      Content:\n{doc_content}")
+            if metadatas and original_idx < len(metadatas):
+                source_file = metadatas[original_idx].get('source_file', 'N/A')
+                logger.debug(f"      Source: {source_file}")
+            logger.debug(f"      {'-'*80}")
+        logger.debug(f"{'='*80}\n")
+        
         # 构建返回结果
         reranked_docs = []
         reranked_metadatas = []

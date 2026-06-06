@@ -234,5 +234,5 @@ if __name__ == "__main__":
         host=config['app']['host'],
         port=config['app']['port'],
         reload=config['app']['debug'],
-        workers=4  # 默认单worker，多worker通过命令行指定
+        workers=1  # 单worker模式（多worker会导致模型重复加载，显存爆炸）
     )
