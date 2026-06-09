@@ -37,19 +37,25 @@ class RedisCacheManager:
     
     def __init__(
         self,
-        redis_nodes: List[str],
+        redis_nodes: List[Dict[str, Any]],
         exact_match_ttl: int = 604800,  # 7天
         semantic_ttl: int = 86400,      # 24小时
-        similarity_threshold: float = 0.95
+        similarity_threshold: float = 0.95,
+        is_cluster: bool = False,
+        max_size: int = 1000,
+        cleanup_interval: int = 300
     ):
         """
         初始化 Redis 缓存
         
         Args:
-            redis_nodes: Redis 节点列表 ["ip:port", ...]
+            redis_nodes: Redis 节点列表 [{"host": ..., "port": ...}, ...]
             exact_match_ttl: 精确匹配缓存 TTL（秒）
             semantic_ttl: 语义缓存 TTL（秒）
             similarity_threshold: 语义相似度阈值
+            is_cluster: 是否为集群模式（默认False，使用单机模式）
+            max_size: 最大缓存数量（超过后淘汰最旧的）
+            cleanup_interval: 清理间隔（秒）
         """
         if not REDIS_AVAILABLE:
             raise ImportError("请安装 redis: pip install redis")
@@ -57,12 +63,17 @@ class RedisCacheManager:
         self.exact_match_ttl = exact_match_ttl
         self.semantic_ttl = semantic_ttl
         self.similarity_threshold = similarity_threshold
+        self.max_size = max_size
+        self.cleanup_interval = cleanup_interval
         
-        # 连接 Redis Cluster
-        self.redis_client = self._connect_cluster(redis_nodes)
+        # 连接 Redis（支持单机和集群）
+        self.redis_client = self._connect(redis_nodes, is_cluster)
         
         # 创建语义缓存索引
         self._create_semantic_index()
+        
+        # 启动定期清理任务
+        self._start_cleanup_task()
         
         # 统计信息
         self.stats = {
@@ -71,41 +82,71 @@ class RedisCacheManager:
             "misses": 0
         }
         
-        logger.info(f"✅ Redis 缓存管理器已初始化 (nodes={len(redis_nodes)})")
+        mode = "集群" if is_cluster else "单机"
+        logger.info(f"✅ Redis 缓存管理器已初始化 (mode={mode}, nodes={len(redis_nodes)}, max_size={max_size})")
     
-    def _connect_cluster(self, nodes: List[str]) -> redis.Redis:
+    def _connect(self, nodes: List[Dict[str, Any]], is_cluster: bool) -> redis.Redis:
+        """
+        连接 Redis（支持单机和集群）
+        
+        Args:
+            nodes: 节点列表 [{"host": ..., "port": ...}, ...]
+            is_cluster: 是否为集群模式
+            
+        Returns:
+            Redis 客户端实例
+        """
+        if is_cluster:
+            # 集群模式
+            return self._connect_cluster(nodes)
+        else:
+            # 单机模式
+            return self._connect_single(nodes[0])
+    
+    def _connect_single(self, node: Dict[str, Any]) -> redis.Redis:
+        """连接单机 Redis"""
+        host = node.get("host", "localhost")
+        port = node.get("port", 6379)
+        password = node.get("password", None)
+        db = node.get("db", 0)
+        
+        client = redis.Redis(
+            host=host,
+            port=port,
+            password=password,
+            db=db,
+            decode_responses=True,
+            socket_timeout=5,
+            socket_connect_timeout=5
+        )
+        
+        # 测试连接
+        client.ping()
+        logger.info(f"✅ Redis 单机连接成功 ({host}:{port})")
+        
+        return client
+    
+    def _connect_cluster(self, nodes: List[Dict[str, Any]]) -> redis.Redis:
         """连接 Redis Cluster"""
-        try:
-            # 解析节点列表
-            startup_nodes = []
-            for node in nodes:
-                host, port = node.split(":")
-                startup_nodes.append({"host": host, "port": int(port)})
-            
-            # 创建集群连接
-            from redis.cluster import RedisCluster, ClusterNode
-            
-            cluster_nodes = [
-                ClusterNode(node["host"], node["port"])
-                for node in startup_nodes
-            ]
-            
-            client = RedisCluster(
-                startup_nodes=cluster_nodes,
-                decode_responses=True,
-                socket_timeout=5,
-                socket_connect_timeout=5
-            )
-            
-            # 测试连接
-            client.ping()
-            logger.info(f"✅ Redis Cluster 连接成功")
-            
-            return client
-            
-        except Exception as e:
-            logger.error(f"❌ Redis Cluster 连接失败: {e}")
-            raise
+        from redis.cluster import RedisCluster, ClusterNode
+        
+        cluster_nodes = [
+            ClusterNode(node["host"], node.get("port", 6379))
+            for node in nodes
+        ]
+        
+        client = RedisCluster(
+            startup_nodes=cluster_nodes,
+            decode_responses=True,
+            socket_timeout=5,
+            socket_connect_timeout=5
+        )
+        
+        # 测试连接
+        client.ping()
+        logger.info(f"✅ Redis Cluster 连接成功 (nodes={len(nodes)})")
+        
+        return client
     
     def _create_semantic_index(self):
         """创建语义缓存的向量索引"""
@@ -279,6 +320,57 @@ class RedisCacheManager:
             
         except Exception as e:
             logger.error(f"❌ 添加语义缓存失败: {e}")
+    
+    def _start_cleanup_task(self):
+        """启动定期清理任务"""
+        import threading
+        
+        def cleanup_loop():
+            while True:
+                try:
+                    time.sleep(self.cleanup_interval)
+                    self._cleanup_expired()
+                except Exception as e:
+                    logger.error(f"❌ 缓存清理任务失败: {e}")
+        
+        thread = threading.Thread(target=cleanup_loop, daemon=True)
+        thread.start()
+        logger.info(f"✅ 缓存清理任务已启动 (interval={self.cleanup_interval}s)")
+    
+    def _cleanup_expired(self):
+        """清理过期和超出数量限制的缓存"""
+        try:
+            # 1. 统计当前缓存数量
+            exact_keys = self.redis_client.keys("cache:exact:*")
+            semantic_keys = self.redis_client.keys("cache:semantic:*")
+            
+            exact_count = len(exact_keys)
+            semantic_count = len(semantic_keys)
+            
+            # 2. 如果超过限制，删除最旧的缓存（按 timestamp 排序）
+            if semantic_count > self.max_size:
+                # 获取所有语义缓存的 timestamp
+                cache_with_time = []
+                for key in semantic_keys:
+                    ts = self.redis_client.hget(key, "timestamp")
+                    if ts:
+                        cache_with_time.append((key, int(ts)))
+                
+                # 按时间戳排序，删除最旧的
+                cache_with_time.sort(key=lambda x: x[1])
+                to_delete = cache_with_time[:semantic_count - self.max_size]
+                
+                for key, _ in to_delete:
+                    self.redis_client.delete(key)
+                
+                deleted_count = len(to_delete)
+                logger.info(f"🗑️ 清理了 {deleted_count} 条过期语义缓存 (当前: {self.max_size})")
+            
+            # 3. 记录统计信息
+            logger.debug(f"📊 缓存状态: exact={exact_count}, semantic={semantic_count}")
+            
+        except Exception as e:
+            logger.error(f"❌ 清理过期缓存失败: {e}")
     
     def get_stats(self) -> Dict[str, int]:
         """获取缓存统计信息"""

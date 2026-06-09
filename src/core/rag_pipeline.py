@@ -7,6 +7,7 @@ RAG Pipeline - 检索增强生成流程
 - 上下文管理和 Prompt 工程
 """
 
+import asyncio
 import os
 from typing import List, Dict, Optional
 from dataclasses import dataclass, field
@@ -211,18 +212,34 @@ class RAGPipeline:
         cache_config = self.config.get("cache", {})
         if cache_config.get("enabled", False):
             try:
+                # 支持单机版和集群版 Redis
                 redis_nodes = cache_config.get("redis_cluster", {}).get("nodes", [])
+                redis_single = cache_config.get("redis", {})
+                
                 if redis_nodes:
+                    # 集群模式
                     self.cache_manager = RedisCacheManager(
                         redis_nodes=redis_nodes,
                         exact_match_ttl=cache_config.get("ttl", {}).get("exact_match", 604800),
                         semantic_ttl=cache_config.get("ttl", {}).get("semantic_similar", 86400),
                         similarity_threshold=cache_config.get("similarity_threshold", 0.95)
                     )
-                    logger.info(f"✅ Redis 缓存管理器就绪 (nodes={len(redis_nodes)})")
+                    logger.info(f"✅ Redis 缓存管理器就绪 (集群模式, nodes={len(redis_nodes)})")
+                elif redis_single.get("host"):
+                    # 单机模式
+                    self.cache_manager = RedisCacheManager(
+                        redis_nodes=[{"host": redis_single["host"], "port": redis_single.get("port", 6379)}],
+                        exact_match_ttl=cache_config.get("semantic_cache", {}).get("ttl", 3600),
+                        semantic_ttl=cache_config.get("semantic_cache", {}).get("ttl", 3600),
+                        similarity_threshold=cache_config.get("semantic_cache", {}).get("similarity_threshold", 0.95),
+                        is_cluster=False,  # 单机模式
+                        max_size=cache_config.get("semantic_cache", {}).get("max_size", 1000),
+                        cleanup_interval=cache_config.get("semantic_cache", {}).get("cleanup_interval", 300)
+                    )
+                    logger.info(f"✅ Redis 缓存管理器就绪 (单机模式, {redis_single['host']}:{redis_single.get('port', 6379)})")
                 else:
                     self.cache_manager = None
-                    logger.warning("⚠ Redis 节点未配置，缓存功能禁用")
+                    logger.warning("⚠ Redis 配置缺失，缓存功能禁用")
             except Exception as e:
                 self.cache_manager = None
                 logger.warning(f"⚠ Redis 缓存管理器初始化失败: {e}")

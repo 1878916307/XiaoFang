@@ -71,7 +71,22 @@ vector_db:
 
 # 缓存配置
 cache:
-  enabled: false  # 禁用缓存（单机部署暂不使用）
+  enabled: true  # 启用缓存（使用 Redis Stack 单机版）
+  
+  # Redis 连接配置
+  redis:
+    host: "localhost"
+    port: 6379
+    db: 0
+    password: null
+    
+  # 语义缓存配置
+  semantic_cache:
+    enabled: true
+    similarity_threshold: 0.95  # 相似度阈值
+    ttl: 3600  # 缓存过期时间（秒）
+    max_size: 1000  # 最大缓存数量（超过后淘汰最旧的）
+    cleanup_interval: 300  # 清理间隔（秒，每5分钟检查一次）
 
 # 性能优化配置
 performance:
